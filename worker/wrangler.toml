@@ -1,0 +1,12 @@
+name = "naejeon-api"
+main = "src/index.js"
+compatibility_date = "2025-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "naejeon"
+database_id = "b7f38b35-c5b1-4ce4-98a9-cdaf32e0ea1b"
+
+# Secrets (set with `wrangler secret put`): UPLOAD_TOKEN, ADMIN_TOKEN
+# Local dev reads them from .dev.vars
+

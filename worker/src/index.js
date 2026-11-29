@@ -1,0 +1,531 @@
+// 내전 기록실 API on Cloudflare Workers + D1.
+// Worker only stores/validates; ratings & team building run in the browser (free-plan CPU limit).
+import { LANES, PART_COLS, compact, parse, validate } from "./ingest.js";
+
+const CAPACITY = 10;
+const KST_MS = 9 * 3600 * 1000; // Korea has no DST
+const MANUAL = "manual:";
+
+const CORS = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, X-Admin-Token, X-Upload-Token, X-Cancel-Key",
+  "Access-Control-Max-Age": "86400",
+};
+class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8", ...CORS } });
+const nowIso = () => new Date().toISOString().replace(/\.\d+Z$/, "+00:00");
+const isoOf = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "+00:00");
+
+function requireToken(req, header, secret) {
+  if (!secret || req.headers.get(header) !== secret) throw new HttpError(401, "토큰이 맞지 않아");
+}
+async function body(req) {
+  try { return await req.json(); } catch { throw new HttpError(400, "요청 형식이 틀렸어"); }
+}
+
+// ---------- games ----------
+// pending=true → players first seen here stay hidden until an admin approves the game
+async function upsertPlayers(db, rows, pending = false) {
+  const stmts = [];
+  for (const r of rows) {
+    stmts.push(db.prepare(
+      `INSERT INTO players (puuid, game_name, tag_line, profile_icon, updated_at, hidden, pending_only) VALUES (?1,?2,?3,?4,?5,?6,?6)
+       ON CONFLICT(puuid) DO UPDATE SET game_name=excluded.game_name, tag_line=excluded.tag_line,
+       profile_icon=COALESCE(excluded.profile_icon, profile_icon), updated_at=excluded.updated_at`)
+      .bind(r.puuid, r.game_name, r.tag_line, r.profile_icon, nowIso(), pending ? 1 : 0));
+  }
+  await db.batch(stmts);
+  for (const r of rows) await mergeManual(db, r.puuid, r.game_name, r.tag_line);
+}
+const partStmts = (db, gid, rows) => [
+  db.prepare("DELETE FROM parts WHERE game_id = ?").bind(gid),
+  ...rows.map((r) => db.prepare(`INSERT INTO parts (game_id, ${PART_COLS.join(", ")}) VALUES (?${", ?".repeat(PART_COLS.length)})`)
+    .bind(gid, ...PART_COLS.map((c) => r[c] ?? null))),
+];
+
+const KNOWN_MIN = 7;           // ≥7 already-known players → it's our 내전
+const RAW_MAX = 1_500_000;     // base64 gzip; a full game+timeline is ~80KB
+// Our 내전 if most players are known, or a (non-canceled) 내전 was scheduled around that time.
+async function looksLikeOurs(db, game, rows) {
+  const ids = rows.map((r) => r.puuid);
+  const known = (await db.prepare(`SELECT COUNT(*) AS n FROM players WHERE pending_only = 0 AND puuid IN (${ids.map(() => "?").join(",")})`)
+    .bind(...ids).first()).n;
+  if (known >= KNOWN_MIN) return true;
+  const t = Date.parse(game.gameCreationDate);
+  if (isNaN(t)) return false;
+  const ev = await db.prepare("SELECT 1 FROM events WHERE canceled_at IS NULL AND starts_at BETWEEN ? AND ? LIMIT 1")
+    .bind(isoOf(t - 4 * 3600e3), isoOf(t + 3600e3)).first();
+  return !!ev;
+}
+async function storeRaw(db, gid, gz) {
+  if (typeof gz !== "string" || !gz || gz.length > RAW_MAX) return;
+  await db.prepare("INSERT OR IGNORE INTO raws (game_id, gz, size, stored_at) VALUES (?,?,?,?)").bind(gid, gz, gz.length, nowIso()).run();
+}
+
+async function upload(req, env) {
+  requireToken(req, "X-Upload-Token", env.UPLOAD_TOKEN);
+  const b = await body(req);
+  const db = env.DB;
+  try {
+    const reason = validate(b.game || {});
+    if (reason) return { status: "rejected", reason };
+    const gid = b.game.gameId;
+    const ex = await db.prepare("SELECT has_timeline, lane_overrides FROM games WHERE game_id = ?").bind(gid).first();
+    if (ex) {
+      await db.prepare("UPDATE games SET upload_count = upload_count + 1 WHERE game_id = ?").bind(gid).run();
+      await storeRaw(db, gid, b.raw_gz);
+      if (!ex.has_timeline && b.timeline?.frames?.length) {
+        const c = compact(b.game, b.timeline);
+        const { meta, rows } = parse(c.game, c.timeline, JSON.parse(ex.lane_overrides || "{}"));
+        await db.batch([
+          db.prepare("UPDATE games SET compact = ?, summary = ?, has_timeline = 1, lane_confident = ? WHERE game_id = ?")
+            .bind(JSON.stringify(c), JSON.stringify(c.summary), meta.lane_confident, gid),
+          ...partStmts(db, gid, rows)]);
+        return { status: "updated", game_id: gid };
+      }
+      return { status: "dup", game_id: gid };
+    }
+    const c = compact(b.game, b.timeline);
+    const { meta, rows } = parse(c.game, c.timeline);
+    const pending = !(await looksLikeOurs(db, b.game, rows));
+    await upsertPlayers(db, rows, pending);
+    await db.batch([
+      db.prepare(`INSERT INTO games (game_id, created_at, duration, winner, has_timeline, uploaded_at, uploader, lane_confident, compact, summary, pending)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?)`).bind(gid, meta.created_at, meta.duration, meta.winner, meta.has_timeline, nowIso(),
+        b.uploader ?? null, meta.lane_confident, JSON.stringify(c), JSON.stringify(c.summary), pending ? 1 : 0),
+      ...partStmts(db, gid, rows)]);
+    await storeRaw(db, gid, b.raw_gz);
+    return { status: pending ? "pending" : "new", game_id: gid, lane_confident: !!meta.lane_confident };
+  } finally {
+    if (b.ranked && Object.keys(b.ranked).length) await saveRanked(db, b.ranked);
+  }
+}
+
+const SOLO_COLS = ["tier", "division", "lp", "wins", "losses", "prev_tier", "prev_division", "highest_tier"];
+async function saveRanked(db, ranked) {
+  const known = new Set((await db.prepare("SELECT puuid FROM players").all()).results.map((r) => r.puuid));
+  const stmts = Object.entries(ranked).filter(([pu]) => known.has(pu)).map(([pu, s]) =>
+    db.prepare(`INSERT OR REPLACE INTO solo (puuid, ${SOLO_COLS.join(", ")}, updated_at) VALUES (?${", ?".repeat(SOLO_COLS.length)}, ?)`)
+      .bind(pu, ...SOLO_COLS.map((c) => s[c] ?? null), nowIso()));
+  if (stmts.length) await db.batch(stmts);
+  return stmts.length;
+}
+
+async function reparse(db, gid) {
+  const g = await db.prepare("SELECT compact, lane_overrides FROM games WHERE game_id = ?").bind(gid).first();
+  if (!g) throw new HttpError(404, "없는 게임");
+  const c = JSON.parse(g.compact);
+  const { meta, rows } = parse(c.game, c.timeline, JSON.parse(g.lane_overrides || "{}"));
+  await db.batch([db.prepare("UPDATE games SET lane_confident = ? WHERE game_id = ?").bind(meta.lane_confident, gid), ...partStmts(db, gid, rows)]);
+}
+
+// Everything the browser needs to compute ratings, cards, game list.
+async function data(env) {
+  const db = env.DB;
+  const [players, solo, games, parts, links] = await db.batch([
+    db.prepare("SELECT puuid, game_name, tag_line, nickname, main_pos, sub_pos, hidden, profile_icon, lookup_failed, pending_only FROM players"),
+    db.prepare("SELECT * FROM solo"),
+    db.prepare("SELECT game_id, created_at, duration, winner, excluded, pending, has_timeline, upload_count, lane_confident, summary FROM games ORDER BY created_at DESC"),
+    db.prepare(`SELECT game_id, ${PART_COLS.join(", ")} FROM parts`),
+    db.prepare("SELECT alt_puuid, main_puuid FROM account_links"),
+  ]);
+  for (const g of games.results) g.summary = g.summary ? JSON.parse(g.summary) : null;
+  return { players: players.results, solo: solo.results, games: games.results, parts: parts.results, links: links.results };
+}
+
+// ---------- schedule ----------
+// from/to given (ISO, calendar month view) → events in range incl. past; otherwise upcoming only.
+async function listEvents(db, from, to) {
+  const evs = (from && to
+    ? await db.prepare("SELECT * FROM events WHERE starts_at >= ? AND starts_at < ? ORDER BY starts_at").bind(isoOf(Date.parse(from)), isoOf(Date.parse(to))).all()
+    : await db.prepare("SELECT * FROM events WHERE starts_at > ? AND canceled_at IS NULL ORDER BY starts_at").bind(nowIso()).all()).results;
+  if (!evs.length) return [];
+  const sig = (await db.prepare(`SELECT event_id, puuid, created_at FROM signups WHERE event_id IN (${evs.map(() => "?").join(",")}) ORDER BY id`)
+    .bind(...evs.map((e) => e.id)).all()).results;
+  return evs.map((e) => {
+    const rows = sig.filter((s) => s.event_id === e.id).map(({ puuid, created_at }) => ({ puuid, created_at }));
+    return { ...e, teams: e.teams ? JSON.parse(e.teams) : null, confirmed: rows.slice(0, CAPACITY), waitlist: rows.slice(CAPACITY), capacity: CAPACITY };
+  });
+}
+async function openEvent(db, id) {
+  const e = await db.prepare("SELECT * FROM events WHERE id = ?").bind(id).first();
+  if (!e) throw new HttpError(404, "없는 내전이야");
+  if (e.starts_at <= nowIso()) throw new HttpError(400, "이미 시작한 내전이라 신청·취소가 마감됐어");
+  if (e.canceled_at) throw new HttpError(400, "취소된 내전이야");
+  return e;
+}
+const clearTeams = (db, id) => db.prepare("UPDATE events SET teams = NULL WHERE id = ?").bind(id).run();
+const queue = async (db, id) => (await db.prepare("SELECT puuid FROM signups WHERE event_id = ? ORDER BY id").bind(id).all()).results.map((r) => r.puuid);
+
+function parseRiotId(s) {
+  s = (s || "").trim();
+  const i = s.lastIndexOf("#");
+  if (i < 0) throw new HttpError(400, "닉네임#태그 형식으로 적어줘 (예: 닉네임#KR1)");
+  const name = s.slice(0, i).trim(), tag = s.slice(i + 1).trim();
+  if (!(name.length >= 1 && name.length <= 16 && tag.length >= 2 && tag.length <= 5)) throw new HttpError(400, "닉네임은 16자, 태그는 2~5자까지야");
+  return [name, tag];
+}
+async function findOrAddPlayer(db, riotId, allowAdd = true) {
+  const [name, tag] = parseRiotId(riotId);
+  const row = await db.prepare(`SELECT puuid FROM players WHERE lower(game_name) = lower(?) AND lower(tag_line) = lower(?)
+    ORDER BY puuid LIKE 'manual:%' LIMIT 1`).bind(name, tag).first();
+  if (row) return [row.puuid, false];
+  if (!allowAdd) throw new HttpError(404, "선수 목록에 없어. 관리자한테 추가해달라고 해줘");
+  const puuid = `${MANUAL}${name}#${tag}`.toLowerCase();
+  await db.prepare("INSERT INTO players (puuid, game_name, tag_line, updated_at) VALUES (?,?,?,?)").bind(puuid, name, tag, nowIso()).run();
+  return [puuid, true];
+}
+// A Riot-ID placeholder (manual:…) becomes the real account found by an uploader.
+async function adoptManual(db, manual, real, name, tag, icon) {
+  const m = await db.prepare("SELECT * FROM players WHERE puuid = ?").bind(manual).first();
+  if (!m) return false;
+  const exists = await db.prepare("SELECT 1 FROM players WHERE puuid = ?").bind(real).first();
+  const stmts = [];
+  if (exists) {
+    stmts.push(db.prepare("UPDATE players SET nickname = COALESCE(nickname, ?), main_pos = COALESCE(main_pos, ?), sub_pos = COALESCE(sub_pos, ?), profile_icon = COALESCE(profile_icon, ?) WHERE puuid = ?")
+      .bind(m.nickname, m.main_pos, m.sub_pos, icon ?? null, real));
+  } else {
+    stmts.push(db.prepare(`INSERT INTO players (puuid, game_name, tag_line, nickname, main_pos, sub_pos, hidden, profile_icon, updated_at, pending_only, lookup_failed)
+      VALUES (?,?,?,?,?,?,?,?,?,0,0)`).bind(real, name || m.game_name, tag || m.tag_line, m.nickname, m.main_pos, m.sub_pos, m.hidden || 0, icon ?? null, nowIso()));
+  }
+  stmts.push(
+    db.prepare("DELETE FROM signups WHERE puuid = ? AND event_id IN (SELECT event_id FROM signups WHERE puuid = ?)").bind(manual, real),
+    db.prepare("UPDATE signups SET puuid = ? WHERE puuid = ?").bind(real, manual),
+    db.prepare("UPDATE OR IGNORE account_links SET alt_puuid = ? WHERE alt_puuid = ?").bind(real, manual),
+    db.prepare("UPDATE account_links SET main_puuid = ? WHERE main_puuid = ?").bind(real, manual),
+    db.prepare("DELETE FROM account_links WHERE alt_puuid = main_puuid OR alt_puuid = ?").bind(manual),
+    db.prepare("DELETE FROM players WHERE puuid = ?").bind(manual));
+  await db.batch(stmts);
+  return true;
+}
+
+async function mergeManual(db, puuid, name, tag) {
+  const ms = (await db.prepare("SELECT * FROM players WHERE puuid LIKE 'manual:%' AND lower(game_name) = lower(?) AND lower(tag_line) = lower(?)")
+    .bind(name, tag).all()).results;
+  for (const m of ms) {
+    await db.batch([
+      db.prepare("DELETE FROM signups WHERE puuid = ? AND event_id IN (SELECT event_id FROM signups WHERE puuid = ?)").bind(m.puuid, puuid),
+      db.prepare("UPDATE signups SET puuid = ? WHERE puuid = ?").bind(puuid, m.puuid),
+      db.prepare("UPDATE players SET nickname = COALESCE(nickname, ?), main_pos = COALESCE(main_pos, ?), sub_pos = COALESCE(sub_pos, ?) WHERE puuid = ?")
+        .bind(m.nickname, m.main_pos, m.sub_pos, puuid),
+      db.prepare("UPDATE OR IGNORE account_links SET alt_puuid = ? WHERE alt_puuid = ?").bind(puuid, m.puuid),
+      db.prepare("UPDATE account_links SET main_puuid = ? WHERE main_puuid = ?").bind(puuid, m.puuid),
+      db.prepare("DELETE FROM account_links WHERE alt_puuid = main_puuid OR alt_puuid = ?").bind(m.puuid),
+      db.prepare("DELETE FROM players WHERE puuid = ?").bind(m.puuid),
+    ]);
+  }
+}
+
+// Link alt → main (flattening chains). Throws on self-link, unknown players, or a shared game.
+async function linkAccounts(db, alt, mainIn) {
+  const link = await db.prepare("SELECT main_puuid FROM account_links WHERE alt_puuid = ?").bind(mainIn || "").first();
+  const main = link ? link.main_puuid : mainIn; // linking to an alt → its main
+  if (!main || main === alt) throw new HttpError(400, "자기 자신과는 연결할 수 없어");
+  const exist = (await db.prepare("SELECT puuid FROM players WHERE puuid IN (?, ?)").bind(alt, main).all()).results;
+  if (exist.length !== 2) throw new HttpError(404, "없는 선수야");
+  // the alt's own alts move with it
+  const altGroup = [alt, ...(await db.prepare("SELECT alt_puuid FROM account_links WHERE main_puuid = ?").bind(alt).all()).results.map((r) => r.alt_puuid)];
+  const mainGroup = [main, ...(await db.prepare("SELECT alt_puuid FROM account_links WHERE main_puuid = ?").bind(main).all()).results.map((r) => r.alt_puuid)];
+  const q = (n) => Array(n).fill("?").join(",");
+  const clash = await db.prepare(`SELECT a.game_id FROM parts a JOIN parts b ON a.game_id = b.game_id
+    WHERE a.puuid IN (${q(altGroup.length)}) AND b.puuid IN (${q(mainGroup.length)}) LIMIT 1`).bind(...altGroup, ...mainGroup).first();
+  if (clash) throw new HttpError(400, "두 계정이 같은 내전에 같이 나온 적이 있어서 같은 사람일 수 없어");
+  const stmts = [
+    db.prepare("UPDATE account_links SET main_puuid = ? WHERE main_puuid = ?").bind(main, alt),
+    db.prepare("INSERT OR REPLACE INTO account_links (alt_puuid, main_puuid, created_at) VALUES (?, ?, ?)").bind(alt, main, nowIso()),
+  ];
+  // signups: same person can't hold two spots → drop the alt's where the main is already in, move the rest
+  for (const a of altGroup) {
+    stmts.push(db.prepare(`DELETE FROM signups WHERE puuid = ? AND event_id IN (SELECT event_id FROM signups WHERE puuid IN (${q(mainGroup.length)}))`).bind(a, ...mainGroup));
+    stmts.push(db.prepare("UPDATE signups SET puuid = ? WHERE puuid = ?").bind(main, a));
+  }
+  await db.batch(stmts);
+  return main;
+}
+
+// ---------- router ----------
+async function route(req, env) {
+  const url = new URL(req.url);
+  const path = url.pathname.replace(/\/+$/, "");
+  const m = req.method;
+  const db = env.DB;
+  const seg = path.split("/").map(decodeURIComponent); // ["", "api", ...]
+  const admin = () => requireToken(req, "X-Admin-Token", env.ADMIN_TOKEN);
+  const isAdmin = !!env.ADMIN_TOKEN && req.headers.get("X-Admin-Token") === env.ADMIN_TOKEN;
+  if (m === "GET" && path === "/api/admin/check") { admin(); return { ok: true }; }
+
+  if (m === "GET" && path === "/api/data") return data(env);
+  if (m === "GET" && seg[2] === "games" && seg[4] === "timeline") {
+    const g = await db.prepare("SELECT compact FROM games WHERE game_id = ?").bind(+seg[3]).first();
+    if (!g) throw new HttpError(404, "없는 게임");
+    const c = JSON.parse(g.compact);
+    return { gold: c.gold, events: c.events };
+  }
+  if (m === "POST" && path === "/api/upload") return upload(req, env);
+  if (m === "GET" && path === "/api/sync/puuids") {
+    requireToken(req, "X-Upload-Token", env.UPLOAD_TOKEN);
+    return (await db.prepare("SELECT puuid FROM players WHERE hidden = 0 AND pending_only = 0 AND puuid NOT LIKE 'manual:%'").all()).results.map((r) => r.puuid);
+  }
+  if (m === "GET" && path === "/api/sync/unresolved") { // Riot-ID-only players an uploader should look up
+    requireToken(req, "X-Upload-Token", env.UPLOAD_TOKEN);
+    return (await db.prepare("SELECT puuid, game_name, tag_line FROM players WHERE puuid LIKE 'manual:%' AND COALESCE(lookup_failed, 0) = 0 LIMIT 30").all()).results;
+  }
+  if (m === "POST" && path === "/api/sync/resolve") {
+    requireToken(req, "X-Upload-Token", env.UPLOAD_TOKEN);
+    const b = await body(req);
+    let done = 0;
+    for (const it of (b.items || []).slice(0, 30)) {
+      if (!String(it.manual || "").startsWith(MANUAL)) continue;
+      if (it.not_found) { await db.prepare("UPDATE players SET lookup_failed = 1 WHERE puuid = ?").bind(it.manual).run(); continue; }
+      if (!it.puuid || String(it.puuid).startsWith(MANUAL)) continue;
+      if (await adoptManual(db, it.manual, it.puuid, it.game_name, it.tag_line, it.profile_icon)) done++;
+      if (it.ranked) await saveRanked(db, { [it.puuid]: it.ranked });
+    }
+    return { resolved: done };
+  }
+  if (m === "POST" && path === "/api/players") { // admin adds a member by Riot ID
+    admin();
+    const b = await body(req);
+    const [puuid, added] = await findOrAddPlayer(db, b.riot_id);
+    if (!added) await db.prepare("UPDATE players SET lookup_failed = 0 WHERE puuid = ? AND puuid LIKE 'manual:%'").bind(puuid).run();
+    return { puuid, added };
+  }
+  if (m === "POST" && path === "/api/sync/solo") {
+    requireToken(req, "X-Upload-Token", env.UPLOAD_TOKEN);
+    return { updated: await saveRanked(db, (await body(req)).ranked || {}) };
+  }
+
+  if (m === "POST" && seg[2] === "players" && seg[3] && seg[4] === "alts") { // add an alt by Riot ID
+    const b = await body(req);
+    const [alt, added] = await findOrAddPlayer(db, b.riot_id, true);
+    try {
+      return { ok: true, alt_puuid: alt, added, main_puuid: await linkAccounts(db, alt, seg[3]) };
+    } catch (e) {
+      if (added) await db.prepare("DELETE FROM players WHERE puuid = ?").bind(alt).run(); // don't leave a stray member
+      throw e;
+    }
+  }
+  // alt accounts: anyone can link/unlink; records merge into the main in the browser (raw rows untouched)
+  if (seg[2] === "players" && seg[3] && seg[4] === "link") {
+    const alt = seg[3];
+    if (m === "DELETE") {
+      const r = await db.prepare("DELETE FROM account_links WHERE alt_puuid = ?").bind(alt).run();
+      if (!r.meta.changes) throw new HttpError(404, "연결된 부캐가 아니야");
+      return { ok: true };
+    }
+    if (m === "POST") {
+      const b = await body(req);
+      return { ok: true, main_puuid: await linkAccounts(db, alt, b.main_puuid) };
+    }
+  }
+
+  // anyone can set a player's main/sub position ("" = automatic from custom-game history)
+  if (m === "POST" && seg[2] === "players" && seg[3] && seg[4] === "positions") {
+    const b = await body(req);
+    const main = b.main_pos || null, sub = b.sub_pos || null;
+    for (const pos of [main, sub]) if (pos && !LANES.includes(pos)) throw new HttpError(400, "라인 이름이 틀렸어");
+    if (main && main === sub) throw new HttpError(400, "주 포지션과 부 포지션이 같아");
+    const r = await db.prepare("UPDATE players SET main_pos = ?, sub_pos = ? WHERE puuid = ?").bind(main, sub, seg[3]).run();
+    if (!r.meta.changes) throw new HttpError(404, "없는 선수야");
+    return { ok: true };
+  }
+
+  // schedule
+  if (m === "GET" && path === "/api/events") {
+    const from = url.searchParams.get("from"), to = url.searchParams.get("to");
+    if (from && to && (isNaN(Date.parse(from)) || isNaN(Date.parse(to)) || Date.parse(to) - Date.parse(from) > 62 * 86400000))
+      throw new HttpError(400, "기간이 이상해");
+    return listEvents(db, from, to);
+  }
+  if (m === "POST" && path === "/api/events") { // anyone can open a 내전 on a calendar day
+    const b = await body(req);
+    const mm = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(b.starts_at || "");
+    if (!mm) throw new HttpError(400, "날짜와 시간을 다시 확인해줘");
+    const t = Date.UTC(+mm[1], +mm[2] - 1, +mm[3], +mm[4], +mm[5]) - KST_MS;
+    if (t <= Date.now()) throw new HttpError(400, "이미 지난 시간이야");
+    if (t > Date.now() + 366 * 86400000) throw new HttpError(400, "1년 안의 날짜만 열 수 있어");
+    const opener = String(b.opened_by || "").trim().slice(0, 20);
+    if (!opener) throw new HttpError(400, "여는 사람 이름을 적어줘");
+    const same = await db.prepare("SELECT id, canceled_at FROM events WHERE starts_at = ?").bind(isoOf(t)).first();
+    if (same && !same.canceled_at) throw new HttpError(400, "같은 시간에 이미 내전이 있어");
+    if (same) await db.batch([ // a canceled one at the same time makes way for the new one
+      db.prepare("DELETE FROM signups WHERE event_id = ?").bind(same.id), db.prepare("DELETE FROM events WHERE id = ?").bind(same.id)]);
+    const r = await db.prepare("INSERT INTO events (starts_at, kind, title, opened_by, created_at) VALUES (?, 'open', ?, ?, ?)")
+      .bind(isoOf(t), String(b.title || "").trim().slice(0, 40) || "내전", opener, nowIso()).run();
+    return { id: r.meta.last_row_id };
+  }
+  if (m === "POST" && seg[2] === "events" && seg[3] && seg[4] === "cancel") { // anyone; kept as 취소됨
+    const id = +seg[3];
+    await openEvent(db, id);
+    const b = await body(req);
+    const by = String(b.by || "").trim().slice(0, 20);
+    if (!by) throw new HttpError(400, "취소하는 사람 이름을 적어줘");
+    await db.prepare("UPDATE events SET canceled_at = ?, canceled_by = ?, cancel_reason = ?, teams = NULL WHERE id = ?")
+      .bind(nowIso(), by, String(b.reason || "").trim().slice(0, 60) || null, id).run();
+    return { ok: true };
+  }
+  if (m === "POST" && seg[2] === "admin" && seg[3] === "events" && seg[4] && seg[5] === "restore") {
+    admin();
+    const e = await db.prepare("SELECT starts_at, canceled_at FROM events WHERE id = ?").bind(+seg[4]).first();
+    if (!e) throw new HttpError(404, "없는 내전이야");
+    if (!e.canceled_at) throw new HttpError(400, "취소된 내전이 아니야");
+    if (e.starts_at <= nowIso()) throw new HttpError(400, "이미 지난 내전이야");
+    await db.prepare("UPDATE events SET canceled_at = NULL, canceled_by = NULL, cancel_reason = NULL WHERE id = ?").bind(+seg[4]).run();
+    return { ok: true };
+  }
+  if (seg[2] === "events" && seg[4] === "signup") {
+    const id = +seg[3];
+    if (m === "POST") {
+      const b = await body(req);
+      await openEvent(db, id);
+      let pu, added = false;
+      if (b.puuid) {
+        if (!(await db.prepare("SELECT 1 FROM players WHERE puuid = ?").bind(b.puuid).first())) throw new HttpError(404, "선수 목록에 없는 사람이야");
+        pu = b.puuid;
+      } else [pu, added] = await findOrAddPlayer(db, b.riot_id, isAdmin);
+      const link = await db.prepare("SELECT main_puuid FROM account_links WHERE alt_puuid = ?").bind(pu).first();
+      if (link) pu = link.main_puuid; // alt account signs up as its main
+      if ((await queue(db, id)).includes(pu)) throw new HttpError(400, "이미 이 내전에 신청돼 있어");
+      const key = crypto.randomUUID();
+      await db.prepare("INSERT INTO signups (event_id, puuid, created_at, cancel_key) VALUES (?,?,?,?)").bind(id, pu, nowIso(), key).run();
+      const pos = (await queue(db, id)).indexOf(pu);
+      if (pos < CAPACITY) await clearTeams(db, id); // confirmed roster changed
+      return { ...(pos < CAPACITY ? { status: "confirmed", number: pos + 1 } : { status: "waitlist", number: pos - CAPACITY + 1 }), puuid: pu, added, cancel_key: key };
+    }
+    if (m === "DELETE" && seg[5]) {
+      await openEvent(db, id);
+      const pu = seg[5], q = await queue(db, id);
+      if (!q.includes(pu)) throw new HttpError(404, "이 내전 신청 명단에 없어");
+      if (!isAdmin) {
+        const row = await db.prepare("SELECT cancel_key FROM signups WHERE event_id = ? AND puuid = ?").bind(id, pu).first();
+        if (!row?.cancel_key || row.cancel_key !== req.headers.get("X-Cancel-Key"))
+          throw new HttpError(403, "본인이 한 신청만 취소할 수 있어. 다른 사람 신청은 관리자가 빼줘");
+      }
+      const promoted = q.indexOf(pu) < CAPACITY && q.length > CAPACITY ? q[CAPACITY] : null;
+      await db.prepare("DELETE FROM signups WHERE event_id = ? AND puuid = ?").bind(id, pu).run();
+      if (q.indexOf(pu) < CAPACITY) await clearTeams(db, id); // confirmed roster changed
+      return { promoted };
+    }
+  }
+  if (seg[2] === "admin" && seg[3] === "events" && seg[4] && seg[5] === "teams") {
+    admin();
+    const id = +seg[4];
+    await openEvent(db, id);
+    if (m === "DELETE") { await clearTeams(db, id); return { ok: true }; }
+    if (m === "POST") {
+      const b = await body(req);
+      const confirmed = (await queue(db, id)).slice(0, CAPACITY);
+      const side = (s) => (s?.members || []).map((x) => ({ puuid: String(x.puuid), lane: String(x.lane), rating: Math.round(+x.rating || 0) }));
+      const blue = side(b.blue), red = side(b.red);
+      const members = [...blue, ...red];
+      if (confirmed.length !== CAPACITY) throw new HttpError(400, "참가 확정이 10명일 때만 팀을 확정할 수 있어");
+      if (blue.length !== 5 || red.length !== 5 || new Set(members.map((x) => x.puuid)).size !== 10
+        || !members.every((x) => confirmed.includes(x.puuid))
+        || ![blue, red].every((t) => LANES.every((l) => t.some((x) => x.lane === l))))
+        throw new HttpError(400, "팀 구성이 지금 참가자 명단과 안 맞아. 새로고침하고 다시 해줘");
+      const teams = { win_prob_blue: +b.win_prob_blue || 0.5, blue: { avg_rating: Math.round(+b.blue.avg_rating || 0), members: blue },
+        red: { avg_rating: Math.round(+b.red.avg_rating || 0), members: red }, locked_at: nowIso() };
+      await db.prepare("UPDATE events SET teams = ? WHERE id = ?").bind(JSON.stringify(teams), id).run();
+      return { ok: true };
+    }
+  }
+  if (m === "DELETE" && seg[2] === "admin" && seg[3] === "events" && seg[4]) {
+    admin();
+    const e = await db.prepare("SELECT kind FROM events WHERE id = ?").bind(+seg[4]).first();
+    if (!e) throw new HttpError(404, "없는 내전이야");
+    await db.batch([db.prepare("DELETE FROM signups WHERE event_id = ?").bind(+seg[4]), db.prepare("DELETE FROM events WHERE id = ?").bind(+seg[4])]);
+    return { ok: true };
+  }
+  if (m === "POST" && path === "/api/admin/players") {
+    admin();
+    const [puuid, added] = await findOrAddPlayer(db, (await body(req)).riot_id);
+    return { puuid, added };
+  }
+
+  // admin: records
+  if (m === "POST" && path === "/api/admin/reingest") { // rebuild a stored game from its raw LCU JSON (new fields)
+    admin();
+    const b = await body(req);
+    const gid = b.game?.gameId;
+    const g = await db.prepare("SELECT lane_overrides FROM games WHERE game_id = ?").bind(gid ?? -1).first();
+    if (!g) throw new HttpError(404, "없는 게임");
+    const c = compact(b.game, b.timeline);
+    const { meta, rows } = parse(c.game, c.timeline, JSON.parse(g.lane_overrides || "{}"));
+    await db.batch([
+      db.prepare("UPDATE games SET compact = ?, summary = ?, has_timeline = ?, lane_confident = ? WHERE game_id = ?")
+        .bind(JSON.stringify(c), JSON.stringify(c.summary), meta.has_timeline, meta.lane_confident, gid),
+      ...partStmts(db, gid, rows)]);
+    return { ok: true, game_id: gid };
+  }
+  if (m === "POST" && path === "/api/admin/lane") {
+    admin();
+    const b = await body(req);
+    if (!LANES.includes(b.lane)) throw new HttpError(400, "라인 이름이 틀렸어");
+    const g = await db.prepare("SELECT lane_overrides FROM games WHERE game_id = ?").bind(b.game_id).first();
+    if (!g) throw new HttpError(404, "없는 게임");
+    const ov = JSON.parse(g.lane_overrides || "{}"); ov[b.puuid] = b.lane;
+    await db.prepare("UPDATE games SET lane_overrides = ? WHERE game_id = ?").bind(JSON.stringify(ov), b.game_id).run();
+    await reparse(db, b.game_id);
+    return { ok: true };
+  }
+  if (m === "POST" && path === "/api/admin/approve") { // pending game: approve → counts; reject → excluded
+    admin();
+    const b = await body(req);
+    const g = await db.prepare("SELECT pending FROM games WHERE game_id = ?").bind(b.game_id).first();
+    if (!g) throw new HttpError(404, "없는 게임");
+    if (b.approve) {
+      await db.batch([
+        db.prepare("UPDATE games SET pending = 0, excluded = 0 WHERE game_id = ?").bind(b.game_id),
+        db.prepare("UPDATE players SET hidden = 0, pending_only = 0 WHERE pending_only = 1 AND puuid IN (SELECT puuid FROM parts WHERE game_id = ?)").bind(b.game_id),
+      ]);
+    } else await db.prepare("UPDATE games SET pending = 0, excluded = 1 WHERE game_id = ?").bind(b.game_id).run();
+    return { ok: true };
+  }
+  if (m === "GET" && seg[2] === "admin" && seg[3] === "raw" && seg[4]) {
+    admin();
+    const r = await db.prepare("SELECT gz FROM raws WHERE game_id = ?").bind(+seg[4]).first();
+    if (!r) throw new HttpError(404, "원본이 없어");
+    return { game_id: +seg[4], gz: r.gz };
+  }
+  if (m === "POST" && path === "/api/admin/raw") { // backfill raw for games uploaded before raws existed
+    admin();
+    const b = await body(req);
+    if (!(await db.prepare("SELECT 1 FROM games WHERE game_id = ?").bind(b.game_id).first())) throw new HttpError(404, "없는 게임");
+    await storeRaw(db, b.game_id, b.gz);
+    return { ok: true };
+  }
+  if (m === "GET" && path === "/api/admin/raws") {
+    admin();
+    return (await db.prepare("SELECT g.game_id, r.size FROM games g LEFT JOIN raws r USING(game_id) ORDER BY g.created_at").all()).results;
+  }
+  if (m === "POST" && path === "/api/admin/exclude") {
+    admin();
+    const b = await body(req);
+    await db.prepare("UPDATE games SET excluded = ? WHERE game_id = ?").bind(b.excluded ? 1 : 0, b.game_id).run();
+    return { ok: true };
+  }
+  if (m === "POST" && path === "/api/admin/player") {
+    admin();
+    const b = await body(req);
+    for (const pos of [b.main_pos, b.sub_pos]) if (pos && !LANES.includes(pos)) throw new HttpError(400, "라인 이름이 틀렸어");
+    await db.prepare(`UPDATE players SET nickname = COALESCE(?, nickname), main_pos = COALESCE(?, main_pos),
+      sub_pos = COALESCE(?, sub_pos), hidden = COALESCE(?, hidden) WHERE puuid = ?`)
+      .bind(b.nickname || null, b.main_pos || null, b.sub_pos || null, b.hidden == null ? null : (b.hidden ? 1 : 0), b.puuid).run();
+    return { ok: true };
+  }
+  throw new HttpError(404, "없는 주소야");
+}
+
+export default {
+  async fetch(req, env) {
+    if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+    try {
+      return json(await route(req, env));
+    } catch (e) {
+      if (e instanceof HttpError) return json({ detail: e.message }, e.status);
+      console.error(e);
+      return json({ detail: "서버 오류" }, 500);
+    }
+  },
+};

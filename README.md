@@ -1,0 +1,47 @@
+# 빈여의 내전서버
+
+롤 내전(사용자 설정 게임) 기록을 모아 선수 등급, 라인별 점수, 팀 밸런스, 예상 승률, 내전 일정을 보여주는 사이트.
+
+- 공개 주소: https://dolmucho.github.io/naejeon/ (GitHub Pages, 저장소 dolmucho/naejeon — 화면 파일만)
+- API: https://naejeon-api.chodolmu.workers.dev (Cloudflare Workers + D1 `naejeon`) — PC 없이 24시간
+
+## 구조
+- `worker/` — **운영 서버.** 업로드 검증·라인 판정(`src/ingest.js`), 저장, 일정·신청(`src/index.js`). D1 스키마 `schema.sql`.
+  무료 요금제 CPU 한도(요청당 10ms) 때문에 점수·팀짜기는 서버가 아니라 브라우저가 계산한다.
+- `server/static/` — 웹 화면. `engine.js` = 점수·퍼포먼스·레이더·팀짜기 계산(브라우저), `app.js` = 화면.
+  `api.json`(Pages에만 있음)이 API 주소를 가리킨다.
+- `uploader/` — 롤 클라이언트(LCU)에서 내전 기록·솔랭 티어를 읽어 보내는 exe. 누가 돌려도 됨, 게임 ID로 중복 제거.
+- `server/*.py` — 예전 FastAPI 서버(참고용, 운영 안 함). 로직 원본이라 `engine.js`/`ingest.js`와 결과가 같도록 맞춰 둠.
+- `config.json` — `upload_token`, `admin_token`. Worker에는 같은 값이 secret(`UPLOAD_TOKEN`, `ADMIN_TOKEN`)으로 들어가 있다.
+
+## 배포
+```
+cd worker
+npx wrangler@4 deploy                     # API 배포
+npx wrangler@4 d1 execute naejeon --remote --command "SELECT COUNT(*) FROM games"
+```
+화면 배포: `.venv\Scripts\python -c "import start_public as s; s.publish('https://naejeon-api.chodolmu.workers.dev')"`
+(정적 파일을 data/pages로 복사 → dolmucho/naejeon에 push. 이름은 남았지만 터널은 더 안 씀.)
+
+스키마 변경: `worker/migrations/*.sql`을 `d1 execute --remote --file`로 적용. 저장 항목을 늘렸으면 `python worker/reingest.py <API>`로 예전 게임을 원본(data/naejeon.db)에서 다시 채운다(이 PC에만 원본이 있음).
+
+로컬 개발: `worker/.dev.vars`(토큰) + `npx wrangler@4 dev --local --port 8787`, 데이터는 `python worker/migrate.py http://127.0.0.1:8787`.
+
+## 업로더 배포 (멤버 전원)
+- 다운로드: https://github.com/dolmucho/naejeon/releases/latest/download/naejeon-uploader.exe (토큰 없음, 공개 OK)
+- 처음 켜면 업로드 토큰을 물어본다 → `config.json`의 `upload_token`을 디스코드 등 비공개로 전달. 이후엔 그냥 켜면 됨.
+- 새 버전 배포: `uploader.py`의 `VERSION` 올림 → pyinstaller 빌드 → `gh release create uploader-vX.Y ...` → Pages publish(`api.json`에 버전이 실려 구버전 창에 안내가 뜸).
+- 내전 때 켜두면 30초마다 확인. 클라이언트 최근 100판 안의 놓친 내전도 따라잡음. 원본(gzip+base64)을 같이 보내 서버 `raws`에 보관.
+- **2.0 이전 exe는 Worker에 못 올린다** (Cloudflare 1010).
+
+업로드 조건: 사용자 설정 게임 · 소환사의 협곡 · 사람 10명 · 10분 이상.
+등록 선수 7명 이상이거나 그 시각(−4h~+1h)에 열린 내전 일정이 있으면 바로 반영, 아니면 **확인 대기**(관리자가 내전 기록 탭에서 반영/제외). 대기 판에만 나온 사람은 숨김.
+항목을 늘린 뒤 예전 판 다시 채우기: `python worker/reingest.py <API>` (서버 원본 사용).
+
+## 계산 방식
+- **라인**: 클라이언트의 lane 값은 부정확해서 쓰지 않음. 강타 보유자 = 정글, 나머지는 2~10분 위치로 탑/미드/바텀 판정, 바텀 중 10분 CS 많은 쪽 = 원딜. 틀리면 내전 기록 탭에서 관리자가 수정.
+- **점수**: 시작 점수 = 솔랭 티어 환산(없으면 지난 시즌, 그것도 없으면 1500) + 라인 보정(주 0 / 부 -100 / 그 외 -250). 이후 내전 결과로 라인별 Elo 갱신(K 40→28→20).
+- **퍼포먼스**: 같은 라인 내전 기록 대비 z-점수 평균, 50 = 그룹 평균. 라인별로 보는 지표가 다름(`engine.js` PERF_METRICS).
+- **등급**: 최고 라인 점수를 그룹 평균·표준편차로 S/A/B/C/D, 코스트 5~1.
+- **팀짜기**: 126개 분할 × 라인 배정 전수 탐색, |승률-50%| + 비주력 라인 벌점 최소.
+- **내전 일정**: 달력에서 누구나 날짜·시간을 골라 내전을 연다(여는 사람 이름 필수, 삭제는 관리자). 신청 순 10명 확정 + 대기, 시작 시각 마감. 10명이 차면 카드에 자동 팀 3안, 관리자가 한 안을 확정하면 고정(확정자 바뀌면 풀림).

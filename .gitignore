@@ -1,0 +1,13 @@
+.venv/
+data/
+config.json
+uploader/uploader_config.json
+uploader/sent_games.json
+uploader/dist/
+__pycache__/
+worker/.dev.vars
+worker/.wrangler/
+worker/node_modules/
+tools/
+*.exe
+worker/.dev.vars*
