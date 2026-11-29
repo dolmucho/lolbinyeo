@@ -447,3 +447,5 @@ a.btn.primary { background: var(--blue); border-color: var(--blue); color: #fff;
 .hid-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .hid-row:last-child { border-bottom: 0; }
 .hid-row button { margin-left: auto; }
+
+@media (max-width: 560px) { #uploaderBtn { display: none; } #reloadBtn { display: inline-flex; } }

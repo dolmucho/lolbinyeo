@@ -22,7 +22,7 @@ CONFIG = HERE / "uploader_config.json"
 SENT = HERE / "sent_games.json"
 INTERVAL = 30
 HISTORY_DEPTH = 100  # recent client history scanned → catches up on missed 내전
-VERSION = "2.2"
+VERSION = "2.3"
 DEFAULT_SERVER = "https://dolmucho.github.io/naejeon"
 
 _ctx = ssl.create_default_context()
@@ -128,7 +128,7 @@ def ranked_of(lcu, puuids):
     return out
 
 
-RESOLVE_EVERY = 120
+RESOLVE_EVERY = 600  # new members / alts added by Riot ID; every 10 min keeps Worker requests low
 _last_resolve = 0
 
 
@@ -199,7 +199,10 @@ def check(cfg, sent):
     customs = [g for g in hist.get("games", {}).get("games", [])
                if g.get("gameType") == "CUSTOM_GAME" and g.get("mapId") == 11
                and str(g["gameId"]) not in sent]
-    cfg["api"] = resolve_server(cfg)
+    # the API address rarely changes: re-read api.json at most every 10 min (or when there is something to send)
+    if customs or not cfg.get("api") or time.time() - cfg.get("api_at", 0) > 600:
+        cfg["api"] = resolve_server(cfg)
+        cfg["api_at"] = time.time()
     for g in reversed(customs):  # oldest first
         gid = g["gameId"]
         try:

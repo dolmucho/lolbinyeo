@@ -347,7 +347,7 @@ function addMemberDialog() {
     try {
       const r = await api("/api/players", { method: "POST", body: JSON.stringify({ riot_id: $("#mr", box).value }) });
       closeDialog(); toast(r.added ? "선수를 추가했어" : "이미 있는 선수야");
-      await refresh(); location.hash = `#/p/${encodeURIComponent(r.puuid)}`;
+      await refresh(true); location.hash = `#/p/${encodeURIComponent(r.puuid)}`;
     } catch (e) { $("#merr", box).textContent = e.message; b.disabled = false; b.textContent = "추가하기"; }
   };
   $("#mgo", box).onclick = go;
@@ -514,14 +514,14 @@ function linkAltDialog(p) {
       $$(".res-row", box).forEach((x) => (x.disabled = true));
       try {
         await api(`/api/players/${encodeURIComponent(p.puuid)}/alts`, { method: "POST", body: JSON.stringify({ riot_id: b.dataset.altRiot }) });
-        closeDialog(); toast("부캐를 추가했어"); await refresh(); renderPlayer(p.puuid);
+        closeDialog(); toast("부캐를 추가했어"); await refresh(true); renderPlayer(p.puuid);
       } catch (e) { $("#aerr", box).textContent = e.message; $$(".res-row", box).forEach((x) => (x.disabled = false)); }
     }));
     $$("[data-alt]", box).forEach((b) => b.addEventListener("click", async () => {
       $$(".res-row", box).forEach((x) => (x.disabled = true));
       try {
         await api(`/api/players/${encodeURIComponent(b.dataset.alt)}/link`, { method: "POST", body: JSON.stringify({ main_puuid: p.puuid }) });
-        closeDialog(); toast("부캐를 연결했어"); await refresh(); renderPlayer(p.puuid);
+        closeDialog(); toast("부캐를 연결했어"); await refresh(true); renderPlayer(p.puuid);
       } catch (e) { $("#aerr", box).textContent = e.message; $$(".res-row", box).forEach((x) => (x.disabled = false)); }
     }));
   };
@@ -551,13 +551,13 @@ function positionsDialog(p) {
     const b = $("#pgo", box); b.disabled = true; b.textContent = "저장 중…";
     try {
       await api(`/api/players/${encodeURIComponent(p.puuid)}/positions`, { method: "POST", body: JSON.stringify({ main_pos: pick.main, sub_pos: pick.sub }) });
-      closeDialog(); toast("포지션을 바꿨어"); await refresh(); renderPlayer(p.puuid);
+      closeDialog(); toast("포지션을 바꿨어"); await refresh(true); renderPlayer(p.puuid);
     } catch (e) { $("#perr", box).textContent = e.message; b.disabled = false; b.textContent = "저장"; }
   };
 }
 
 async function renderPlayer(puuid) {
-  if (!BY_ID[puuid]) await refresh();
+  if (!BY_ID[puuid]) await refresh(true);
   if (!BY_ID[puuid]) throw new Error("없는 선수야");
   puuid = BY_ID[puuid].puuid; // an alt's page shows its main
   await loadMatchAssets();
@@ -599,18 +599,18 @@ async function renderPlayer(puuid) {
       <div class="dlg-actions"><button id="ukeep" class="ghost">그만두기</button><button id="ugo" class="danger">연결 끊기</button></div>`);
     $("#ukeep", box).onclick = closeDialog;
     $("#ugo", box).onclick = async () => {
-      try { await api(`/api/players/${encodeURIComponent(a.puuid)}/link`, { method: "DELETE" }); closeDialog(); toast("연결을 끊었어"); await refresh(); renderPlayer(p.puuid); }
+      try { await api(`/api/players/${encodeURIComponent(a.puuid)}/link`, { method: "DELETE" }); closeDialog(); toast("연결을 끊었어"); await refresh(true); renderPlayer(p.puuid); }
       catch (e) { $("#uerr", box).textContent = e.message; }
     };
   }));
   if (admin) {
     $("#ed-save").onclick = async () => {
       await api("/api/admin/player", { method: "POST", body: JSON.stringify({ puuid, nickname: $("#ed-nick").value }) });
-      await refresh(); renderPlayer(puuid);
+      await refresh(true); renderPlayer(puuid);
     };
     $("#ed-hide").onclick = async () => {
       await api("/api/admin/player", { method: "POST", body: JSON.stringify({ puuid, hidden: !p.hidden }) });
-      await refresh(); location.hash = "#/players";
+      await refresh(true); location.hash = "#/players";
     };
   }
 }
@@ -797,15 +797,15 @@ async function renderGames(openId) {
   if (openId) { const el = $(`.match[data-game="${openId}"]`); if (el) { toggle(el); setTimeout(() => el.scrollIntoView({ block: "start" }), 50); } }
   $$("[data-exclude]").forEach((b) => b.addEventListener("click", async () => {
     await api("/api/admin/exclude", { method: "POST", body: JSON.stringify({ game_id: +b.dataset.exclude, excluded: b.dataset.val === "1" }) });
-    renderGames();
+    await refresh(true); renderGames();
   }));
   $$("[data-approve]").forEach((b) => b.addEventListener("click", async () => {
     await api("/api/admin/approve", { method: "POST", body: JSON.stringify({ game_id: +b.dataset.approve, approve: b.dataset.val === "1" }) });
-    toast(b.dataset.val === "1" ? "반영했어" : "제외했어"); renderGames();
+    toast(b.dataset.val === "1" ? "반영했어" : "제외했어"); await refresh(true); renderGames();
   }));
   $$(".lane-sel").forEach((s) => s.addEventListener("change", async () => {
     await api("/api/admin/lane", { method: "POST", body: JSON.stringify({ game_id: +s.dataset.game, puuid: s.dataset.puuid, lane: s.value }) });
-    toast("라인을 고쳤어"); renderGames(s.dataset.game);
+    toast("라인을 고쳤어"); await refresh(true); renderGames(s.dataset.game);
   }));
 }
 
@@ -836,7 +836,7 @@ function renderSettings() {
         : `<p class="muted" style="margin:0">숨긴 선수가 없어.</p>`;
       $$("[data-unhide]").forEach((b) => b.addEventListener("click", async () => {
         await api("/api/admin/player", { method: "POST", body: JSON.stringify({ puuid: b.dataset.unhide, hidden: false }) });
-        toast("다시 보이게 했어"); await refresh(); drawHidden();
+        toast("다시 보이게 했어"); await refresh(true); drawHidden();
       }));
     };
     drawHidden();
@@ -1095,6 +1095,7 @@ function signupDialog(ev) {
       const res = await api(`/api/events/${ev.id}/signup`, { method: "POST", body: JSON.stringify(b.dataset.pick ? { puuid: b.dataset.pick } : { riot_id: b.dataset.new }) });
       store.set("naejeonMe", res.puuid);
       setKey(ev.id, res.puuid, res.cancel_key);
+      if (res.added || !BY_ID[res.puuid]) await refresh(true);
       closeDialog();
       toast(res.status === "confirmed" ? "참가 신청했어" : `대기 ${res.number}번으로 신청했어`);
       flashIds = new Set([res.puuid]);
@@ -1209,14 +1210,33 @@ async function route() {
 }
 window.addEventListener("hashchange", route);
 
-async function refresh() {
+let loadedAt = 0;
+async function refresh(force = false) {
+  if (RAW && !force) return;
   RAW = await api("/api/data");
+  loadedAt = Date.now();
+  updateFreshness();
   const { out, rows } = Engine.compute(RAW);
   BY_ID = { ...out };
   for (const [alt, main] of Object.entries(Engine.mainMap(RAW))) if (out[main]) BY_ID[alt] = out[main];
   ROWS = rows;
   PLAYERS = Object.values(out).filter((p) => !p.hidden).sort((a, b) => b.best_rating - a.best_rating);
 }
+
+function updateFreshness() {
+  const b = $("#reloadBtn");
+  if (!b) return;
+  const min = Math.floor((Date.now() - loadedAt) / 60000);
+  b.title = loadedAt ? (min < 1 ? "방금 불러옴" : `${min}분 전에 불러옴`) : "";
+}
+setInterval(updateFreshness, 60000);
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("#reloadBtn");
+  if (!b) return;
+  b.disabled = true;
+  try { await refresh(true); toast("최신 기록을 불러왔어"); route(); } catch (err) { toast(err.message); }
+  b.disabled = false;
+});
 
 function adminBadge() {
   let b = $("#adminBadge");
