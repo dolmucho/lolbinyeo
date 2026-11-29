@@ -31,7 +31,8 @@ npx wrangler@4 d1 execute naejeon --remote --command "SELECT COUNT(*) FROM games
 - 다운로드: https://github.com/dolmucho/naejeon/releases/latest/download/naejeon-uploader.exe (토큰 없음, 공개 OK)
 - 처음 켜면 업로드 토큰을 물어본다 → `config.json`의 `upload_token`을 디스코드 등 비공개로 전달. 이후엔 그냥 켜면 됨.
 - 새 버전 배포: `uploader.py`의 `VERSION` 올림 → pyinstaller 빌드 → `gh release create uploader-vX.Y ...` → Pages publish(`api.json`에 버전이 실려 구버전 창에 안내가 뜸).
-- 내전 때 켜두면 30초마다 확인. 클라이언트 최근 100판 안의 놓친 내전도 따라잡음. 원본(gzip+base64)을 같이 보내 서버 `raws`에 보관.
+- 2.4부터 자동 확인 없음: 켤 때 한 번 + 창에서 엔터를 누를 때만 확인·전송(새 멤버 조회·솔랭 갱신 포함). 클라이언트 최근 100판 안의 놓친 내전도 따라잡음. 원본(gzip+base64)을 같이 보내 서버 `raws`에 보관.
+- 사이트는 마지막으로 받은 데이터를 브라우저(localStorage)에 두고, 헤더 ↻ 버튼을 누르거나 내가 수정했을 때만 서버에서 다시 받는다.
 - **2.0 이전 exe는 Worker에 못 올린다** (Cloudflare 1010).
 
 업로드 조건: 사용자 설정 게임 · 소환사의 협곡 · 사람 10명 · 10분 이상.
