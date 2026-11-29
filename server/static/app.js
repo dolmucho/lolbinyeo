@@ -56,7 +56,16 @@ const keyOf = (eid, pu) => cancelKeys()[`${eid}|${pu}`];
 function setKey(eid, pu, key) { const k = cancelKeys(); if (key) k[`${eid}|${pu}`] = key; else delete k[`${eid}|${pu}`]; store.set("cancelKeys", JSON.stringify(k)); }
 const isAdminUI = () => !!store.get("adminToken");
 
+// Reads are served from local copies; only the ↻ button (or our own write) goes back to the server.
+let dirty = false;
+const evCache = new Map(); // events URL → response
 async function api(path, opts = {}) {
+  const method = (opts.method || "GET").toUpperCase();
+  if (method !== "GET") { // schedule writes only touch events; everything else changes /api/data
+    if (!/^\/api\/(admin\/)?events/.test(path)) dirty = true;
+    evCache.clear();
+  }
+  else if (path.startsWith("/api/events") && evCache.has(path)) return evCache.get(path);
   const headers = { "Content-Type": "application/json" };
   const tok = store.get("adminToken");
   if (tok) headers["X-Admin-Token"] = tok;
@@ -65,6 +74,7 @@ async function api(path, opts = {}) {
   catch { throw new Error("서버가 꺼져 있어. 방장 PC가 켜져 있는지 확인해줘."); }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.detail || res.statusText);
+  if (method === "GET" && path.startsWith("/api/events")) evCache.set(path, data);
   return data;
 }
 let matchAssets = null;
@@ -1211,29 +1221,45 @@ async function route() {
 window.addEventListener("hashchange", route);
 
 let loadedAt = 0;
-async function refresh(force = false) {
-  if (RAW && !force) return;
-  RAW = await api("/api/data");
-  loadedAt = Date.now();
-  updateFreshness();
+const DATA_KEY = "dataCache";
+function useData(data, at) {
+  RAW = data; loadedAt = at; updateFreshness();
   const { out, rows } = Engine.compute(RAW);
   BY_ID = { ...out };
   for (const [alt, main] of Object.entries(Engine.mainMap(RAW))) if (out[main]) BY_ID[alt] = out[main];
   ROWS = rows;
   PLAYERS = Object.values(out).filter((p) => !p.hidden).sort((a, b) => b.best_rating - a.best_rating);
 }
+async function refresh(force = false) {
+  if (RAW && !force && !dirty) return;
+  if (!RAW && !force && !dirty) { // first paint from this browser's saved copy
+    try {
+      const c = JSON.parse(localStorage.getItem(DATA_KEY) || "null");
+      if (c && c.data) { useData(c.data, c.at); return; }
+    } catch {}
+  }
+  const data = await api("/api/data");
+  dirty = false;
+  useData(data, Date.now());
+  try { localStorage.setItem(DATA_KEY, JSON.stringify({ at: loadedAt, data })); } catch {}
+}
 
+function ago(at) {
+  const min = Math.floor((Date.now() - at) / 60000);
+  return min < 1 ? "방금" : min < 60 ? `${min}분 전` : min < 1440 ? `${Math.floor(min / 60)}시간 전` : `${Math.floor(min / 1440)}일 전`;
+}
 function updateFreshness() {
   const b = $("#reloadBtn");
   if (!b) return;
-  const min = Math.floor((Date.now() - loadedAt) / 60000);
-  b.title = loadedAt ? (min < 1 ? "방금 불러옴" : `${min}분 전에 불러옴`) : "";
+  b.textContent = loadedAt ? `↻ ${ago(loadedAt)}` : "↻ 새로고침";
+  b.title = "누르면 최신 기록을 불러와";
 }
 setInterval(updateFreshness, 60000);
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("#reloadBtn");
   if (!b) return;
   b.disabled = true;
+  evCache.clear();
   try { await refresh(true); toast("최신 기록을 불러왔어"); route(); } catch (err) { toast(err.message); }
   b.disabled = false;
 });

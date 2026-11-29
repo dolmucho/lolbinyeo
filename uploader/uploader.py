@@ -2,7 +2,7 @@
 
 누가 돌려도 된다. 같은 판을 여러 명이 올려도 서버가 게임 ID로 중복을 거른다.
 설정: 처음 켜면 업로드 토큰을 물어보고 같은 폴더의 uploader_config.json에 저장한다.
-실행: python uploader.py          (계속 감시, 30초마다 확인)
+실행: python uploader.py          (켤 때 한 번 올리고, 그 뒤로는 엔터를 누를 때만 다시 확인)
       python uploader.py --once   (한 번만 확인하고 종료)
 """
 import base64
@@ -20,9 +20,8 @@ import urllib.request
 HERE = pathlib.Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 CONFIG = HERE / "uploader_config.json"
 SENT = HERE / "sent_games.json"
-INTERVAL = 30
 HISTORY_DEPTH = 100  # recent client history scanned → catches up on missed 내전
-VERSION = "2.3"
+VERSION = "2.4"
 DEFAULT_SERVER = "https://dolmucho.github.io/naejeon"
 
 _ctx = ssl.create_default_context()
@@ -128,16 +127,10 @@ def ranked_of(lcu, puuids):
     return out
 
 
-RESOLVE_EVERY = 600  # new members / alts added by Riot ID; every 10 min keeps Worker requests low
-_last_resolve = 0
 
 
 def resolve_manual(cfg, lcu):
     """Players added on the site by Riot ID only: look them up in the client (account, icon, solo tier)."""
-    global _last_resolve
-    if time.time() - _last_resolve < RESOLVE_EVERY:
-        return
-    _last_resolve = time.time()
     try:
         todo = server_get(cfg, "/api/sync/unresolved")
     except (OSError, ValueError):
@@ -166,20 +159,14 @@ def resolve_manual(cfg, lcu):
             log(f"새 멤버 정보 채우기 실패: {e}")
 
 
-SOLO_SYNC_EVERY = 6 * 3600
-_last_solo_sync = 0
 
 
 def sync_all_solo(cfg, lcu):
-    global _last_solo_sync
-    if time.time() - _last_solo_sync < SOLO_SYNC_EVERY:
-        return
     try:
         puuids = server_get(cfg, "/api/sync/puuids")
         ranked = ranked_of(lcu, puuids)
         res = post(cfg, {"ranked": ranked}, "/api/sync/solo")
         log(f"솔랭 티어 {res.get('updated', 0)}명 갱신")
-        _last_solo_sync = time.time()
     except (OSError, ValueError) as e:
         log(f"솔랭 티어 갱신 실패: {e}")
 
@@ -199,10 +186,9 @@ def check(cfg, sent):
     customs = [g for g in hist.get("games", {}).get("games", [])
                if g.get("gameType") == "CUSTOM_GAME" and g.get("mapId") == 11
                and str(g["gameId"]) not in sent]
-    # the API address rarely changes: re-read api.json at most every 10 min (or when there is something to send)
-    if customs or not cfg.get("api") or time.time() - cfg.get("api_at", 0) > 600:
-        cfg["api"] = resolve_server(cfg)
-        cfg["api_at"] = time.time()
+    cfg["api"] = resolve_server(cfg)
+    if not customs:
+        log("새로 올릴 내전이 없어")
     for g in reversed(customs):  # oldest first
         gid = g["gameId"]
         try:
@@ -267,23 +253,25 @@ def main():
     sent = load_json(SENT, {})
     once = "--once" in sys.argv
     log(f"내전 업로더 {VERSION} 시작 → {cfg['server']}")
-    last = None
     told = False
-    while True:
+    while True:  # one pass now, then only when the user presses Enter (no background polling)
         state = check(cfg, sent)
         latest = cfg.get("latest") or {}
         if not told and newer(latest.get("version"), VERSION):
             log(f"새 업로더 {latest['version']}가 나왔어. 여기서 받아줘: {latest.get('url', '')}")
             told = True
-        if state != last and state != "ok":
-            log({"no-client": "롤 클라이언트를 기다리는 중...",
-                 "server-down": "서버에 연결 못 함"}.get(state, state))
-        last = state
-        if once or state == "bad-token":
-            if state == "bad-token" and not once:
-                input("엔터를 누르면 종료")
+        if state != "ok":
+            log({"no-client": "롤 클라이언트가 안 켜져 있어. 롤을 켜고 로그인한 뒤 엔터를 눌러줘.",
+                 "server-down": "서버에 연결 못 함. 잠시 뒤 엔터를 눌러 다시 시도해줘."}.get(state, state))
+        if once:
             break
-        time.sleep(INTERVAL)
+        if state == "bad-token":
+            input("엔터를 누르면 종료")
+            break
+        try:
+            input("\n내전이 끝나면 엔터를 눌러 올려줘 (끄려면 창 닫기) > ")
+        except (EOFError, KeyboardInterrupt):
+            break
 
 
 if __name__ == "__main__":
