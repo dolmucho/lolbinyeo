@@ -1,6 +1,7 @@
 // 내전 기록실 API on Cloudflare Workers + D1.
 // Worker only stores/validates; ratings & team building run in the browser (free-plan CPU limit).
 import { LANES, PART_COLS, compact, parse, validate } from "./ingest.js";
+import * as discord from "./discord.js";
 
 const CAPACITY = 10;
 const KST_MS = 9 * 3600 * 1000; // Korea has no DST
@@ -156,6 +157,8 @@ async function openEvent(db, id) {
   return e;
 }
 const clearTeams = (db, id) => db.prepare("UPDATE events SET teams = NULL WHERE id = ?").bind(id).run();
+const MAX_UPCOMING = 30; // anyone can open a 내전, so cap how many stay open at once
+const nameOf = async (db, puuid) => { const r = await db.prepare("SELECT nickname, game_name FROM players WHERE puuid = ?").bind(puuid).first(); return r?.nickname || r?.game_name || "?"; };
 const queue = async (db, id) => (await db.prepare("SELECT puuid FROM signups WHERE event_id = ? ORDER BY id").bind(id).all()).results.map((r) => r.puuid);
 
 function parseRiotId(s) {
@@ -245,7 +248,8 @@ async function linkAccounts(db, alt, mainIn) {
 }
 
 // ---------- router ----------
-async function route(req, env) {
+async function route(req, env, ctx) {
+  const later = (p) => ctx?.waitUntil(p.catch(() => {})); // Discord 알림은 응답을 막지 않고, 실패해도 무시
   const url = new URL(req.url);
   const path = url.pathname.replace(/\/+$/, "");
   const m = req.method;
@@ -349,11 +353,16 @@ async function route(req, env) {
     if (!opener) throw new HttpError(400, "여는 사람 이름을 적어줘");
     const same = await db.prepare("SELECT id, canceled_at FROM events WHERE starts_at = ?").bind(isoOf(t)).first();
     if (same && !same.canceled_at) throw new HttpError(400, "같은 시간에 이미 내전이 있어");
+    const open = (await db.prepare("SELECT COUNT(*) AS n FROM events WHERE canceled_at IS NULL AND starts_at > ?").bind(nowIso()).first()).n;
+    if (open >= MAX_UPCOMING) throw new HttpError(400, "열려 있는 내전이 너무 많아. 지난 내전이 끝난 뒤에 열어줘");
     if (same) await db.batch([ // a canceled one at the same time makes way for the new one
       db.prepare("DELETE FROM signups WHERE event_id = ?").bind(same.id), db.prepare("DELETE FROM events WHERE id = ?").bind(same.id)]);
+    const title = String(b.title || "").trim().slice(0, 40) || "내전", created = nowIso();
     const r = await db.prepare("INSERT INTO events (starts_at, kind, title, opened_by, created_at) VALUES (?, 'open', ?, ?, ?)")
-      .bind(isoOf(t), String(b.title || "").trim().slice(0, 40) || "내전", opener, nowIso()).run();
-    return { id: r.meta.last_row_id };
+      .bind(isoOf(t), title, opener, created).run();
+    const id = r.meta.last_row_id;
+    later(discord.announce(env, db, { id, starts_at: isoOf(t), title, opened_by: opener }, CAPACITY));
+    return { id };
   }
   if (m === "POST" && seg[2] === "events" && seg[3] && seg[4] === "cancel") { // anyone; kept as 취소됨
     const id = +seg[3];
@@ -363,6 +372,7 @@ async function route(req, env) {
     if (!by) throw new HttpError(400, "취소하는 사람 이름을 적어줘");
     await db.prepare("UPDATE events SET canceled_at = ?, canceled_by = ?, cancel_reason = ?, teams = NULL WHERE id = ?")
       .bind(nowIso(), by, String(b.reason || "").trim().slice(0, 60) || null, id).run();
+    later((async () => { await discord.refresh(env, db, id, CAPACITY); await discord.notifyCanceled(env, db, id); })());
     return { ok: true };
   }
   if (m === "POST" && seg[2] === "admin" && seg[3] === "events" && seg[4] && seg[5] === "restore") {
@@ -372,6 +382,7 @@ async function route(req, env) {
     if (!e.canceled_at) throw new HttpError(400, "취소된 내전이 아니야");
     if (e.starts_at <= nowIso()) throw new HttpError(400, "이미 지난 내전이야");
     await db.prepare("UPDATE events SET canceled_at = NULL, canceled_by = NULL, cancel_reason = NULL WHERE id = ?").bind(+seg[4]).run();
+    later(discord.refresh(env, db, +seg[4], CAPACITY, "↩️ 취소가 되돌려졌어요"));
     return { ok: true };
   }
   if (seg[2] === "events" && seg[4] === "signup") {
@@ -390,7 +401,10 @@ async function route(req, env) {
       const key = crypto.randomUUID();
       await db.prepare("INSERT INTO signups (event_id, puuid, created_at, cancel_key) VALUES (?,?,?,?)").bind(id, pu, nowIso(), key).run();
       const pos = (await queue(db, id)).indexOf(pu);
-      if (pos < CAPACITY) await clearTeams(db, id); // confirmed roster changed
+      if (pos < CAPACITY) { // confirmed roster changed (waitlist joins aren't shown on Discord)
+        await clearTeams(db, id);
+        later((async () => discord.refresh(env, db, id, CAPACITY, discord.changeLine.join(await nameOf(db, pu), pos === CAPACITY - 1)))());
+      }
       return { ...(pos < CAPACITY ? { status: "confirmed", number: pos + 1 } : { status: "waitlist", number: pos - CAPACITY + 1 }), puuid: pu, added, cancel_key: key };
     }
     if (m === "DELETE" && seg[5]) {
@@ -403,8 +417,12 @@ async function route(req, env) {
           throw new HttpError(403, "본인이 한 신청만 취소할 수 있어. 다른 사람 신청은 관리자가 빼줘");
       }
       const promoted = q.indexOf(pu) < CAPACITY && q.length > CAPACITY ? q[CAPACITY] : null;
+      const leaverName = await nameOf(db, pu);
       await db.prepare("DELETE FROM signups WHERE event_id = ? AND puuid = ?").bind(id, pu).run();
-      if (q.indexOf(pu) < CAPACITY) await clearTeams(db, id); // confirmed roster changed
+      if (q.indexOf(pu) < CAPACITY) { // confirmed roster changed (waitlist leavers aren't shown on Discord)
+        await clearTeams(db, id);
+        later((async () => discord.refresh(env, db, id, CAPACITY, discord.changeLine.leave(leaverName, promoted ? await nameOf(db, promoted) : null)))());
+      }
       return { promoted };
     }
   }
@@ -432,8 +450,9 @@ async function route(req, env) {
   }
   if (m === "DELETE" && seg[2] === "admin" && seg[3] === "events" && seg[4]) {
     admin();
-    const e = await db.prepare("SELECT kind FROM events WHERE id = ?").bind(+seg[4]).first();
+    const e = await db.prepare("SELECT kind, discord_msg_id FROM events WHERE id = ?").bind(+seg[4]).first();
     if (!e) throw new HttpError(404, "없는 내전이야");
+    later(discord.remove(env, e.discord_msg_id));
     await db.batch([db.prepare("DELETE FROM signups WHERE event_id = ?").bind(+seg[4]), db.prepare("DELETE FROM events WHERE id = ?").bind(+seg[4])]);
     return { ok: true };
   }
@@ -518,10 +537,10 @@ async function route(req, env) {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     try {
-      return json(await route(req, env));
+      return json(await route(req, env, ctx));
     } catch (e) {
       if (e instanceof HttpError) return json({ detail: e.message }, e.status);
       console.error(e);

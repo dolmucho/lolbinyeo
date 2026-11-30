@@ -7,6 +7,6 @@ binding = "DB"
 database_name = "naejeon"
 database_id = "b7f38b35-c5b1-4ce4-98a9-cdaf32e0ea1b"
 
-# Secrets (set with `wrangler secret put`): UPLOAD_TOKEN, ADMIN_TOKEN
+# Secrets (set with `wrangler secret put`): UPLOAD_TOKEN, ADMIN_TOKEN, DISCORD_WEBHOOK (optional: Discord 일정 알림)
 # Local dev reads them from .dev.vars
 
