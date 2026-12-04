@@ -56,7 +56,7 @@ const keyOf = (eid, pu) => cancelKeys()[`${eid}|${pu}`];
 function setKey(eid, pu, key) { const k = cancelKeys(); if (key) k[`${eid}|${pu}`] = key; else delete k[`${eid}|${pu}`]; store.set("cancelKeys", JSON.stringify(k)); }
 const isAdminUI = () => !!store.get("adminToken");
 
-// Reads are served from local copies; only the ↻ button (or our own write) goes back to the server.
+// Reads are served from local copies; a visit (see sync), the ↻ button or our own write goes back to the server.
 let dirty = false;
 const evCache = new Map(); // events URL → response
 async function api(path, opts = {}) {
@@ -1443,6 +1443,34 @@ async function refresh(force = false) {
   try { localStorage.setItem(DATA_KEY, JSON.stringify({ at: loadedAt, data })); } catch {}
 }
 
+// Every visit: the saved copy is already on screen, so fetch the latest behind it and redraw only if it differs.
+let touched = false; // clicked or typed since this page was drawn
+const markTouched = () => { touched = true; };
+document.addEventListener("click", markTouched, true);
+document.addEventListener("input", markTouched, true);
+window.addEventListener("hashchange", () => { touched = false; });
+function canRedraw() { // never wipe something the visitor is in the middle of; the next page they open uses the new data anyway
+  if (!$("#dialog").hidden || $(".match.open") || view.querySelector("input:focus, select:focus")) return false;
+  return !touched || !/^#\/(teams|draft|settings)/.test(location.hash);
+}
+async function sync(returning = false) {
+  const at = loadedAt, before = JSON.stringify(RAW);
+  let data;
+  try { data = await api("/api/data"); } catch { return; } // offline: keep the saved copy
+  if (dirty || loadedAt !== at) return; // a write or newer load happened meanwhile
+  useData(data, Date.now());
+  try { localStorage.setItem(DATA_KEY, JSON.stringify({ at: loadedAt, data })); } catch {}
+  if (returning) evCache.clear();
+  const stale = JSON.stringify(data) !== before || (returning && location.hash.startsWith("#/schedule"));
+  if (!stale || !canRedraw()) return;
+  const y = window.scrollY, hash = location.hash;
+  await route();
+  if (location.hash === hash) window.scrollTo(0, y);
+}
+document.addEventListener("visibilitychange", () => { // coming back to a tab left open counts as a visit
+  if (!document.hidden && RAW && Date.now() - loadedAt > 60000) sync(true);
+});
+
 function ago(at) {
   const min = Math.floor((Date.now() - at) / 60000);
   return min < 1 ? "방금" : min < 60 ? `${min}분 전` : min < 1440 ? `${Math.floor(min / 60)}시간 전` : `${Math.floor(min / 1440)}일 전`;
@@ -1470,8 +1498,10 @@ function adminBadge() {
 }
 
 (async () => {
+  const opened = Date.now();
   adminBadge();
   await Promise.all([loadChamps(), resolveApi()]);
   try { await refresh(); } catch (e) { view.innerHTML = `<p class="down">${esc(e.message)}</p>`; return; }
   route();
+  if (loadedAt < opened) sync(); // painted from the saved copy
 })();
