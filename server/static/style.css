@@ -449,3 +449,46 @@ a.btn.primary { background: var(--blue); border-color: var(--blue); color: #fff;
 .hid-row button { margin-left: auto; }
 
 @media (max-width: 560px) { #uploaderBtn { display: none; } #reloadBtn { display: inline-flex; } }
+
+/* ---- captain draft ---- */
+.dialog-box.wide { width: min(760px, 100%); }
+.dr-board { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dr-team { border: 1px solid var(--line); border-radius: 12px; padding: 10px; background: var(--surface-2); }
+.dr-team.b { border-top: 3px solid var(--blue); }
+.dr-team.r { border-top: 3px solid var(--red); }
+.dr-team-head { font-weight: 800; margin-bottom: 8px; }
+.dr-team.b .dr-team-head { color: var(--blue); }
+.dr-team.r .dr-team-head { color: var(--red); }
+.dr-mem { display: flex; align-items: center; gap: 8px; padding: 4px 0; min-height: 38px; }
+.dr-mem .avatar { --sz: 30px; }
+.dr-mem .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dr-mem.empty { color: var(--text-3); font-size: 13px; border-top: 1px dashed var(--line); }
+.dr-cap { font-size: 11px; font-weight: 800; color: #10131a; background: var(--gold); border-radius: 6px; padding: 2px 6px; }
+.dr-no { font-size: 12px; }
+.dr-side-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.dr-side-row .nm { flex: 1; }
+.dr-side-row .avatar { --sz: 34px; }
+.dr-turn { font-size: 15px; padding: 10px 12px; border-radius: 10px; margin-bottom: 10px; }
+.dr-turn.b { background: rgba(51,140,237,.15); border: 1px solid var(--blue); }
+.dr-turn.r { background: rgba(235,98,99,.15); border: 1px solid var(--red); }
+.dr-order { display: flex; gap: 6px; margin-bottom: 12px; flex-wrap: wrap; }
+.dr-dot { display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 7px; font-size: 12px; font-weight: 800; color: #fff; margin-right: 3px; }
+.dr-dot.b { background: var(--blue); }
+.dr-dot.r { background: var(--red); }
+.dr-dot.used { opacity: .3; }
+.dr-dot.now { outline: 2px solid var(--text); outline-offset: 2px; }
+.dr-pool.b .chip:hover { border-color: var(--blue); background: rgba(51,140,237,.12); }
+.dr-pool.r .chip:hover { border-color: var(--red); background: rgba(235,98,99,.12); }
+@media (max-width: 560px) { .dr-board { grid-template-columns: 1fr; } }
+.dr-lane-cta { display: flex; align-items: center; gap: 10px; margin-top: 14px; flex-wrap: wrap; }
+
+/* ---- account names (nickname → real Riot ID, main + alts) ---- */
+.nick-tag { font-size: 11px; font-weight: 700; color: var(--text-3); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; align-self: center; }
+.acct-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); font-size: 13px; }
+.acct-chip b { font-weight: 700; }
+.acct-kind { font-size: 11px; font-weight: 800; padding: 1px 7px; border-radius: 999px; background: var(--surface-3); color: var(--text-2); }
+.acct-chip.main .acct-kind { background: rgba(51,140,237,.2); color: var(--blue); }
+.acct-chip .copy, .acct-chip .x { border: 0; background: none; padding: 2px 6px; color: var(--text-3); line-height: 1; display: inline-flex; align-items: center; }
+.acct-chip .copy:hover { color: var(--blue); }
+.acct-chip .x { font-size: 14px; }
+.acct-chip .x:hover { color: var(--red); }

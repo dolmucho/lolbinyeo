@@ -245,5 +245,20 @@ const Engine = (() => {
     return results.slice(0, top).map((r) => ({ score: Math.round(r[0] * 100) / 100, win_prob_blue: Math.round(r[1] * 1000) / 1000, blue: side(r[2]), red: side(r[3]) }));
   }
 
-  return { compute, buildTeams, mainMap, LANES };
+  // fixed 5 v 5 split (e.g. from a captain draft): best lane assignment for each side + blue win chance
+  function evalSplit(players, blue, red) {
+    const best = (group) => {
+      const key = [...group];
+      const [av, pen, perm] = assignments(key, players, {}).sort((a, b) => a[1] - b[1] || b[0] - a[0])[0];
+      return {
+        avg_rating: Math.round(av), penalty: pen, rawAvg: av,
+        members: key.map((pu, i) => ({ puuid: pu, lane: perm[i], rating: players[pu].lanes[perm[i]].rating }))
+          .sort((a, b) => LANES.indexOf(a.lane) - LANES.indexOf(b.lane)),
+      };
+    };
+    const b = best(blue), r = best(red);
+    return { win_prob_blue: Math.round(winProb(b.rawAvg, r.rawAvg) * 1000) / 1000, blue: b, red: r };
+  }
+
+  return { compute, buildTeams, evalSplit, mainMap, LANES };
 })();

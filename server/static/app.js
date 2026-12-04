@@ -105,6 +105,14 @@ const champImg = (id, cls = "") => CHAMP[id]
 const laneIcon = (l) => l ? `<img class="lane-ic" src="${CDRAGON}/rcp-fe-lol-clash/global/default/assets/images/position-selector/positions/icon-position-${l.toLowerCase()}.png" alt="${LANE_KO[l]}">` : "";
 const crest = (t) => t ? `<img class="crest" src="${CDRAGON}/rcp-fe-lol-static-assets/global/default/images/ranked-mini-crests/${t.toLowerCase()}.svg" alt="">` : "";
 const pname = (p) => esc(p.nickname || p.game_name);
+const riotId = (a) => `${a.game_name}#${a.tag_line}`;
+async function copyText(text, label = text) {
+  try { await navigator.clipboard.writeText(text); toast(`복사했어: ${label}`); } catch { prompt("이 내용을 복사해", text); }
+}
+// "본캐 이름#태그 [복사]" chip; alts also get an unlink ×
+const acctChip = (a, kind) => `<span class="acct-chip ${kind}"><span class="acct-kind">${kind === "main" ? "본캐" : "부캐"}</span><b>${esc(a.game_name)}</b><span class="muted">#${esc(a.tag_line)}</span>
+  <button class="copy" data-copy="${esc(riotId(a))}" title="계정명 복사" aria-label="${esc(riotId(a))} 복사"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 11V3a1 1 0 0 1 1-1h7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+  ${kind === "alt" ? `<button class="x" data-unlink="${esc(a.puuid)}" aria-label="${esc(a.game_name)} 연결 해제">×</button>` : ""}</span>`;
 function avatar(p, size = 48, withGrade = false) {
   const inner = p.profile_icon != null
     ? `<img src="https://ddragon.leagueoflegends.com/cdn/${DD_VER}/img/profileicon/${p.profile_icon}.png" alt="" loading="lazy" onerror="this.outerHTML='<div class=ph>${esc((p.nickname || p.game_name || "?")[0])}</div>'">`
@@ -366,12 +374,12 @@ function addMemberDialog() {
 
 function renderPlayers() {
   const q = search.trim().toLowerCase();
-  let list = PLAYERS.filter((p) => !q || (p.nickname || "").toLowerCase().includes(q) || p.game_name.toLowerCase().includes(q));
+  let list = PLAYERS.filter((p) => !q || (p.nickname || "").toLowerCase().includes(q) || [p, ...p.alts].some((a) => riotId(a).toLowerCase().includes(q)));
   if (laneFilter) list = list.filter((p) => p.main_pos === laneFilter || p.sub_pos === laneFilter).sort((a, b) => b.lanes[laneFilter].rating - a.lanes[laneFilter].rating);
   view.innerHTML = `
     <div class="panel-head"><h2>선수 <span class="muted" style="font-weight:600">${PLAYERS.length}</span></h2>${isAdminUI() ? `<button id="addMember">선수 추가</button>` : ""}</div>
     <div class="toolbar">
-      <input id="search" placeholder="이름 검색" value="${esc(search)}" style="flex:1;min-width:160px;max-width:280px">
+      <input id="search" placeholder="이름·계정명 검색" value="${esc(search)}" style="flex:1;min-width:160px;max-width:280px">
       <div class="seg">${["", ...LANES].map((l) => `<button data-lane="${l}" class="${laneFilter === l ? "on" : ""}">${l ? laneIcon(l) + LANE_KO[l] : "전체"}</button>`).join("")}</div>
     </div>
     <div class="cards">${list.map((p) => {
@@ -379,7 +387,7 @@ function renderPlayers() {
       return `<a class="card" href="#/p/${encodeURIComponent(p.puuid)}">
         <div class="card-top">${avatar(p, 52, true)}
           <div style="min-width:0;flex:1">
-            <div class="card-name">${pname(p)} <span class="tagline">#${esc(p.tag_line)}</span></div>
+            <div class="card-name">${pname(p)} <span class="tagline">${p.nickname ? esc(riotId(p)) : "#" + esc(p.tag_line)}</span>${p.alts.length ? `<span class="alt-tag" title="${esc(p.alts.map(riotId).join(", "))}">부캐 ${p.alts.length}</span>` : ""}</div>
             <div class="card-sub">${memberTier(p)}</div>
             <div style="display:flex;gap:4px;margin-top:6px">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}${LANE_KO[p.sub_pos]}</span>` : ""}</div>
           </div></div>
@@ -579,9 +587,10 @@ async function renderPlayer(puuid) {
     <a class="back" href="#/players">← 선수 목록</a>
     <div class="profile">${avatar(p, 96, true)}
       <div style="flex:1;min-width:220px">
-        <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="profile-name">${pname(p)}</span><span class="tagline" style="font-size:16px">${esc(p.game_name)}#${esc(p.tag_line)}</span></div>
+        <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="profile-name">${pname(p)}</span>${p.nickname ? `<span class="nick-tag">별명</span>` : `<span class="tagline" style="font-size:16px">#${esc(p.tag_line)}</span>`}</div>
         <div class="profile-meta">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}주 ${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}부 ${LANE_KO[p.sub_pos]}</span>` : ""}<button class="ghost sm" id="editPos">포지션 수정</button></div>
-        <div class="alt-row">${p.alts.map((a) => `<span class="alt-chip">부캐 ${esc(a.game_name)}<span class="muted">#${esc(a.tag_line)}</span><button class="x" data-unlink="${esc(a.puuid)}" aria-label="${esc(a.game_name)} 연결 해제">×</button></span>`).join("")}<button class="ghost sm" id="linkAlt">부캐 연결</button></div>
+        <div class="alt-row acct-row">${acctChip(p, "main")}${p.alts.map((a) => acctChip(a, "alt")).join("")}
+          ${p.alts.length ? `<button class="ghost sm" id="copyAll" title="본캐·부캐 계정명을 한 줄씩 복사">전체 복사</button>` : ""}<button class="ghost sm" id="linkAlt">부캐 연결</button></div>
       </div>
     </div>
     ${admin ? `<div class="panel toolbar" style="margin-top:16px">
@@ -602,6 +611,8 @@ async function renderPlayer(puuid) {
   trendChart($("#trend"), p);
   $("#editPos").onclick = () => positionsDialog(p);
   $("#linkAlt").onclick = () => linkAltDialog(p);
+  $$("[data-copy]").forEach((b) => b.addEventListener("click", () => copyText(b.dataset.copy)));
+  if ($("#copyAll")) $("#copyAll").onclick = () => copyText([`본캐 ${riotId(p)}`, ...p.alts.map((a) => `부캐 ${riotId(a)}`)].join("\n"), `계정 ${1 + p.alts.length}개`);
   $$("[data-unlink]").forEach((b) => b.addEventListener("click", () => {
     const a = p.alts.find((x) => x.puuid === b.dataset.unlink);
     const box = openDialog(`<h3 class="dlg-title">${esc(a.game_name)}#${esc(a.tag_line)} 연결을 끊을까?</h3>
@@ -650,7 +661,7 @@ function renderTeams(preset) {
   if (preset) { picked.clear(); preset.split(",").filter((id) => BY_ID[id]).slice(0, 10).forEach((id) => picked.set(id, "")); }
   view.innerHTML = `
     <h2 style="margin-bottom:12px">팀 짜기</h2>
-    <div class="toolbar"><b id="pickCount"></b><button id="buildBtn" class="primary">팀 짜기</button><button id="clearPick">선택 해제</button><button id="shareLink">링크 복사</button><span id="shareMsg" class="muted"></span></div>
+    <div class="toolbar"><b id="pickCount"></b><button id="buildBtn" class="primary">팀 짜기</button><button id="draftBtn">드래프트</button><button id="clearPick">선택 해제</button><button id="shareLink">링크 복사</button><span id="shareMsg" class="muted"></span></div>
     <div class="picks" id="picks"></div>
     <div id="teamResults"></div>`;
   const drawPicks = () => {
@@ -661,6 +672,7 @@ function renderTeams(preset) {
     }).join("");
     $("#pickCount").textContent = `${picked.size} / 10명`;
     $("#buildBtn").disabled = picked.size !== 10;
+    $("#draftBtn").disabled = picked.size !== 10;
     $$("#picks .chip").forEach((c) => c.addEventListener("click", (e) => {
       if (e.target.tagName === "SELECT" || e.target.tagName === "OPTION") return;
       const id = c.dataset.puuid;
@@ -676,6 +688,7 @@ function renderTeams(preset) {
     try { await navigator.clipboard.writeText(url); $("#shareMsg").textContent = "복사했어"; } catch { prompt("이 링크를 복사해", url); }
   };
   $("#clearPick").onclick = () => { picked.clear(); drawPicks(); $("#teamResults").innerHTML = ""; };
+  $("#draftBtn").onclick = () => draftDialog([...picked.keys()]);
   $("#buildBtn").onclick = async () => {
     const locks = {};
     for (const [k, v] of picked) if (v) locks[k] = v;
@@ -688,6 +701,159 @@ function renderTeams(preset) {
           ${matchupHtml(o, opts)}</div>`).join("");
     } catch (e) { $("#teamResults").innerHTML = `<p class="down">${esc(e.message)}</p>`; }
   };
+}
+
+// ---- captain draft (site-only, no server) ----
+// order after captains: first side 1, then 2 each alternating, last 1  → F S S F F S S F
+const draftOrder = (first) => { const s = first === "b" ? "r" : "b"; return [first, s, s, first, first, s, s, first]; };
+const SIDE_KO = { b: "블루", r: "레드" };
+let draftState = null; // kept so closing the window by mistake doesn't lose the draft
+
+const draftHash = (d) => `#/draft/${encodeURIComponent([d.first, d.blueCap, d.redCap, d.picks.join(",")].join("~"))}`;
+const draftUrl = (d) => `${location.origin}${location.pathname}${draftHash(d)}`;
+function parseDraft(arg) {
+  const [first, blueCap, redCap, picks = ""] = String(arg || "").split("~");
+  const d = { first, blueCap, redCap, picks: picks.split(",").filter(Boolean) };
+  if (!["b", "r"].includes(first) || !blueCap || !redCap || d.picks.length !== 8) return null;
+  return d;
+}
+// team lists in pick order: [{ puuid, cap, no }]
+function draftTeams(d) {
+  const order = draftOrder(d.first), t = { b: [{ puuid: d.blueCap, cap: true }], r: [{ puuid: d.redCap, cap: true }] };
+  d.picks.forEach((pu, i) => t[order[i]].push({ puuid: pu, no: i + 1 }));
+  return t;
+}
+function draftTeamCol(side, list) {
+  return `<div class="dr-team ${side}"><div class="dr-team-head">${SIDE_KO[side]} 팀</div>
+    ${list.map((m) => { const p = playerOf(m.puuid); return `<div class="dr-mem">${avatar(p, 30)}<span class="nm">${pname(p)}</span>
+      ${m.cap ? `<span class="dr-cap">팀장</span>` : `<span class="muted dr-no">${m.no}픽</span>`}</div>`; }).join("")}
+    ${Array.from({ length: 5 - list.length }, () => `<div class="dr-mem empty">비어 있음</div>`).join("")}</div>`;
+}
+// teams only — positions come later, from the "포지션 추천" button (bindDraftLanes)
+function draftResultHtml(d) {
+  const t = draftTeams(d);
+  const known = [...t.b, ...t.r].every((m) => BY_ID[m.puuid]);
+  return `<p class="muted" style="margin:0 0 10px;font-size:13px">${SIDE_KO[d.first]} 선픽 · ${draftOrder(d.first).map((s) => SIDE_KO[s][0]).join(" ")} · 포지션은 아직 안 정함</p>
+    <div class="dr-board">${draftTeamCol("b", t.b)}${draftTeamCol("r", t.r)}</div>
+    ${known ? `<div class="dr-lane-cta"><button class="dr-lane-btn primary">포지션 추천</button><span class="muted" style="font-size:12px">각 팀 안에서 가장 잘 맞는 라인으로 배정하고 승률을 계산해</span></div>`
+      : `<p class="muted" style="font-size:13px;margin-top:12px">등록되지 않은 선수가 있어 포지션 추천을 할 수 없어</p>`}
+    <div class="dr-lanes"></div>`;
+}
+// best lane per team (main 0 / sub 3 / other 12 penalty first, then higher average) + blue win chance
+function draftLanesHtml(d) {
+  const t = draftTeams(d);
+  const o = Engine.evalSplit(BY_ID, t.b.map((m) => m.puuid), t.r.map((m) => m.puuid));
+  return `<div class="panel option" style="margin-top:14px"><div class="panel-head"><h3>추천 포지션 · 예상 승률</h3>
+    <span class="muted" style="font-size:12px">평균 ${o.blue.avg_rating} vs ${o.red.avg_rating} · 포지션 벌점 ${o.blue.penalty + o.red.penalty}</span></div>${matchupHtml(o, [o])}</div>`;
+}
+function bindDraftLanes(root, d) {
+  const btn = $(".dr-lane-btn", root), out = $(".dr-lanes", root);
+  if (!btn) return;
+  btn.onclick = () => {
+    const open = !!out.innerHTML;
+    out.innerHTML = open ? "" : draftLanesHtml(d);
+    btn.textContent = open ? "포지션 추천" : "추천 닫기";
+    btn.classList.toggle("primary", open);
+    if (!open) { bindTips(out); out.scrollIntoView({ behavior: "smooth", block: "nearest" }); }
+  };
+}
+async function copyDraftLink(d, msgEl) {
+  const url = draftUrl(d);
+  try { await navigator.clipboard.writeText(url); if (msgEl) msgEl.textContent = "복사했어"; else toast("결과 링크를 복사했어"); }
+  catch { prompt("이 링크를 복사해", url); }
+}
+
+function draftDialog(pool) {
+  const same = draftState && draftState.pool.length === pool.length && pool.every((pu) => draftState.pool.includes(pu));
+  if (!same) draftState = { pool, step: "cap", caps: [], capSide: {}, first: "b", picks: [] };
+  const s = draftState;
+  const box = openDialog("");
+  box.classList.add("wide");
+  const sideOf = (pu) => s.capSide[pu];
+  const finalize = () => {
+    s.blueCap = s.caps.find((pu) => sideOf(pu) === "b"); s.redCap = s.caps.find((pu) => sideOf(pu) === "r");
+  };
+  const head = (title, sub) => `<div class="panel-head" style="margin-bottom:10px"><span class="dlg-title">드래프트 · ${title}</span><span class="muted" style="font-size:12px">${sub}</span></div>`;
+  const chip = (pu, extra = "") => { const p = playerOf(pu); return `<span class="chip ${extra}" data-pu="${esc(pu)}">${avatar(p, 28)}<span class="grade ${p.grade}" style="width:20px;height:20px;font-size:11px;border-radius:6px;border:0">${p.grade}</span>${pname(p)}
+      <span class="muted" style="font-size:12px">${p.main_pos ? LANE_KO[p.main_pos] : ""}${p.sub_pos ? "/" + LANE_KO[p.sub_pos] : ""}</span></span>`; };
+
+  const draw = () => {
+    if (s.step === "cap") {
+      box.innerHTML = `${head("1. 팀장 등록", `${s.caps.length} / 2명`)}
+        <p class="muted" style="margin:0 0 10px;font-size:13px">팀장 2명을 골라줘.</p>
+        <div class="picks">${s.pool.map((pu) => chip(pu, s.caps.includes(pu) ? "sel" : "")).join("")}</div>
+        <div class="dlg-actions"><button id="drClose">닫기</button><button id="drNext" class="primary" ${s.caps.length === 2 ? "" : "disabled"}>다음</button></div>`;
+      $$(".chip", box).forEach((c) => c.onclick = () => {
+        const pu = c.dataset.pu;
+        if (s.caps.includes(pu)) s.caps = s.caps.filter((x) => x !== pu); else if (s.caps.length < 2) s.caps.push(pu);
+        draw();
+      });
+      $("#drNext", box).onclick = () => {
+        if (!s.caps.every((pu) => sideOf(pu))) s.capSide = { [s.caps[0]]: "b", [s.caps[1]]: "r" };
+        s.step = "side"; draw();
+      };
+    } else if (s.step === "side") {
+      box.innerHTML = `${head("2. 진영·순서", "")}
+        ${s.caps.map((pu) => { const p = playerOf(pu); return `<div class="dr-side-row">${avatar(p, 34)}<b class="nm">${pname(p)}</b>
+          <div class="seg" data-cap="${esc(pu)}"><button data-side="b" class="${sideOf(pu) === "b" ? "on" : ""}">블루</button><button data-side="r" class="${sideOf(pu) === "r" ? "on" : ""}">레드</button></div></div>`; }).join("")}
+        <div class="dr-side-row"><b class="nm">먼저 뽑는 쪽</b>
+          <div class="seg" id="drFirst"><button data-f="b" class="${s.first === "b" ? "on" : ""}">블루 먼저</button><button data-f="r" class="${s.first === "r" ? "on" : ""}">레드 먼저</button></div></div>
+        <p class="muted" style="font-size:13px;margin:10px 0 0">순서: ${draftOrder(s.first).map((x) => `<span class="dr-dot ${x}">${SIDE_KO[x][0]}</span>`).join("")} (먼저 1명 → 2명씩 번갈아 → 마지막 1명)</p>
+        <div class="dlg-actions"><button id="drBack">이전</button><button id="drRand" class="ghost">무작위</button><button id="drNext" class="primary">드래프트 시작</button></div>`;
+      $$(".seg[data-cap] button", box).forEach((b) => b.onclick = () => {
+        const pu = b.parentElement.dataset.cap, other = s.caps.find((x) => x !== pu);
+        s.capSide[pu] = b.dataset.side; s.capSide[other] = b.dataset.side === "b" ? "r" : "b"; draw();
+      });
+      $$("#drFirst button", box).forEach((b) => b.onclick = () => { s.first = b.dataset.f; draw(); });
+      $("#drRand", box).onclick = () => {
+        const flip = Math.random() < 0.5;
+        s.capSide = { [s.caps[0]]: flip ? "r" : "b", [s.caps[1]]: flip ? "b" : "r" };
+        s.first = Math.random() < 0.5 ? "b" : "r"; draw();
+      };
+      $("#drBack", box).onclick = () => { s.step = "cap"; draw(); };
+      $("#drNext", box).onclick = () => { finalize(); s.picks = []; s.step = "pick"; draw(); };
+    } else {
+      const order = draftOrder(s.first), done = s.picks.length === 8;
+      const d = { first: s.first, blueCap: s.blueCap, redCap: s.redCap, picks: s.picks };
+      if (done) {
+        box.innerHTML = `${head("완료", "")}${draftResultHtml(d)}
+          <div class="dlg-actions"><span id="drMsg" class="muted" style="margin-right:auto;align-self:center"></span><button id="drUndo">되돌리기</button><button id="drReset" class="ghost">처음부터</button>
+            <button id="drOpen">결과 페이지</button><button id="drCopy" class="primary">결과 링크 복사</button></div>`;
+        $("#drCopy", box).onclick = () => copyDraftLink(d, $("#drMsg", box));
+        bindDraftLanes(box, d);
+        $("#drOpen", box).onclick = () => { closeDialog(); location.hash = draftHash(d); };
+      } else {
+        const side = order[s.picks.length];
+        let left = 1; for (let i = s.picks.length + 1; i < 8 && order[i] === side; i++) left++;
+        const cap = playerOf(side === "b" ? s.blueCap : s.redCap);
+        const remain = s.pool.filter((pu) => !s.caps.includes(pu) && !s.picks.includes(pu));
+        const t = draftTeams(d);
+        box.innerHTML = `${head("3. 선수 뽑기", `${s.picks.length} / 8`)}
+          <div class="dr-turn ${side}">${SIDE_KO[side]} 팀장 <b>${pname(cap)}</b> 차례 · ${left}명 더</div>
+          <div class="dr-order">${order.map((x, i) => `<span class="dr-dot ${x} ${i < s.picks.length ? "used" : i === s.picks.length ? "now" : ""}">${i + 1}</span>`).join("")}</div>
+          <div class="dr-board">${draftTeamCol("b", t.b)}${draftTeamCol("r", t.r)}</div>
+          <p class="muted" style="margin:12px 0 8px;font-size:13px">남은 선수 — 눌러서 뽑기</p>
+          <div class="picks dr-pool ${side}">${remain.map((pu) => chip(pu)).join("")}</div>
+          <div class="dlg-actions"><button id="drUndo" ${s.picks.length ? "" : "disabled"}>되돌리기</button><button id="drReset" class="ghost">처음부터</button><button id="drClose">닫기</button></div>`;
+        $$(".dr-pool .chip", box).forEach((c) => c.onclick = () => { s.picks.push(c.dataset.pu); draw(); });
+      }
+      $("#drUndo", box).onclick = () => { if (s.picks.length) s.picks.pop(); else s.step = "side"; draw(); };
+      $("#drReset", box).onclick = () => { draftState = { pool: s.pool, step: "cap", caps: [], capSide: {}, first: "b", picks: [] }; draftDialog(s.pool); };
+    }
+    const c = $("#drClose", box); if (c) c.onclick = closeDialog;
+    bindTips(box);
+  };
+  draw();
+}
+
+function renderDraftResult(arg) {
+  const d = parseDraft(arg);
+  if (!d) { view.innerHTML = `<p class="down">드래프트 링크가 올바르지 않아</p>`; return; }
+  view.innerHTML = `<h2 style="margin-bottom:12px">드래프트 결과</h2>
+    <div class="toolbar"><button id="drCopyPage" class="primary">링크 복사</button><a class="btn" href="#/teams">팀 짜기로</a><span id="drMsgPage" class="muted"></span></div>
+    <div class="panel">${draftResultHtml(d)}</div>`;
+  $("#drCopyPage").onclick = () => copyDraftLink(d, $("#drMsgPage"));
+  bindDraftLanes(view, d);
 }
 
 // ---- match list (lol.ps / op.gg style) ----
@@ -872,7 +1038,7 @@ function toast(msg) {
 }
 function openDialog(html) {
   const d = $("#dialog"), box = $(".dialog-box", d);
-  box.innerHTML = html; d.hidden = false;
+  box.className = "dialog-box"; box.innerHTML = html; d.hidden = false;
   // focus the input or the safe action — never a destructive button
   const first = $("input", box) || $("button.primary", box) || $(".dlg-actions button", box); if (first) first.focus();
   d.onclick = (e) => { if (e.target === d) closeDialog(); };
@@ -1207,10 +1373,11 @@ async function route() {
   hideTip();
   const [, page = "players", rawArg] = (location.hash || "#/players").split("/");
   const arg = rawArg ? decodeURIComponent(rawArg) : rawArg;
-  $$("nav a").forEach((a) => a.classList.toggle("on", a.dataset.nav === (page === "p" ? "players" : page)));
+  $$("nav a").forEach((a) => a.classList.toggle("on", a.dataset.nav === (page === "p" ? "players" : page === "draft" ? "teams" : page)));
   try {
     if (page === "p" && arg) await renderPlayer(arg);
     else if (page === "teams") renderTeams(arg);
+    else if (page === "draft") renderDraftResult(arg);
     else if (page === "games") await renderGames(arg);
     else if (page === "schedule") await renderSchedule();
     else if (page === "settings") renderSettings();
