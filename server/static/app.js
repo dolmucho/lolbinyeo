@@ -105,13 +105,42 @@ const champImg = (id, cls = "") => CHAMP[id]
 const laneIcon = (l) => l ? `<img class="lane-ic" src="${CDRAGON}/rcp-fe-lol-clash/global/default/assets/images/position-selector/positions/icon-position-${l.toLowerCase()}.png" alt="${LANE_KO[l]}">` : "";
 const crest = (t) => t ? `<img class="crest" src="${CDRAGON}/rcp-fe-lol-static-assets/global/default/images/ranked-mini-crests/${t.toLowerCase()}.svg" alt="">` : "";
 const pname = (p) => esc(p.nickname || p.game_name);
-const riotId = (a) => `${a.game_name}#${a.tag_line}`;
+const riotId = (a) => `${String(a.game_name || "").trim()}#${String(a.tag_line || "").trim()}`; // stored names can carry stray spaces
 async function copyText(text, label = text) {
   try { await navigator.clipboard.writeText(text); toast(`복사했어: ${label}`); } catch { prompt("이 내용을 복사해", text); }
 }
+const COPY_IC = `<svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 11V3a1 1 0 0 1 1-1h7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>`;
+// players with alts: the copy button opens a small menu to pick 본캐 / 부캐
+function closeAcctMenu() { $("#acctMenu")?.remove(); }
+function openAcctMenu(btn) {
+  const open = $("#acctMenu");
+  closeAcctMenu();
+  if (open && open.dataset.for === btn.dataset.acctMenu) return; // second click closes
+  const pu = btn.dataset.acctMenu, p = playerOf(pu), signed = acctOf(pu).puuid;
+  const accts = [{ a: p, kind: "본캐" }, ...p.alts.map((a) => ({ a, kind: "부캐" }))];
+  const m = document.createElement("div");
+  m.id = "acctMenu"; m.className = "acct-menu"; m.dataset.for = pu; m.setAttribute("role", "menu");
+  m.innerHTML = `<div class="acct-menu-head">복사할 계정</div>` + accts.map(({ a, kind }) => `<button role="menuitem" data-copy="${esc(riotId(a))}">
+      <span class="acct-kind ${kind === "본캐" ? "main" : ""}">${kind}</span><span class="id">${esc(riotId(a))}</span>${a.puuid === signed ? `<span class="muted">신청</span>` : ""}${COPY_IC}</button>`).join("");
+  document.body.append(m);
+  const r = btn.getBoundingClientRect(), w = m.offsetWidth, h = m.offsetHeight;
+  m.style.left = `${Math.max(8, Math.min(r.left, innerWidth - w - 8))}px`;
+  m.style.top = `${r.bottom + 6 + h > innerHeight ? r.top - h - 6 : r.bottom + 6}px`;
+  $("button", m).focus();
+}
+document.addEventListener("click", (e) => {
+  const menuBtn = e.target.closest("[data-acct-menu]");
+  if (menuBtn) { openAcctMenu(menuBtn); return; }
+  const b = e.target.closest("[data-copy]");
+  if (b) copyText(b.dataset.copy, b.dataset.copyLabel || b.dataset.copy);
+  if (!e.target.closest(".acct-menu-head")) closeAcctMenu();
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAcctMenu(); });
+window.addEventListener("scroll", closeAcctMenu, { passive: true });
+window.addEventListener("hashchange", closeAcctMenu);
 // "본캐 이름#태그 [복사]" chip; alts also get an unlink ×
 const acctChip = (a, kind) => `<span class="acct-chip ${kind}"><span class="acct-kind">${kind === "main" ? "본캐" : "부캐"}</span><b>${esc(a.game_name)}</b><span class="muted">#${esc(a.tag_line)}</span>
-  <button class="copy" data-copy="${esc(riotId(a))}" title="계정명 복사" aria-label="${esc(riotId(a))} 복사"><svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true"><rect x="5" y="5" width="9" height="9" rx="2" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M3 11V3a1 1 0 0 1 1-1h7" fill="none" stroke="currentColor" stroke-width="1.6"/></svg></button>
+  <button class="copy" data-copy="${esc(riotId(a))}" title="계정명 복사" aria-label="${esc(riotId(a))} 복사">${COPY_IC}</button>
   ${kind === "alt" ? `<button class="x" data-unlink="${esc(a.puuid)}" aria-label="${esc(a.game_name)} 연결 해제">×</button>` : ""}</span>`;
 function avatar(p, size = 48, withGrade = false) {
   const inner = p.profile_icon != null
@@ -611,7 +640,6 @@ async function renderPlayer(puuid) {
   trendChart($("#trend"), p);
   $("#editPos").onclick = () => positionsDialog(p);
   $("#linkAlt").onclick = () => linkAltDialog(p);
-  $$("[data-copy]").forEach((b) => b.addEventListener("click", () => copyText(b.dataset.copy)));
   if ($("#copyAll")) $("#copyAll").onclick = () => copyText([`본캐 ${riotId(p)}`, ...p.alts.map((a) => `부캐 ${riotId(a)}`)].join("\n"), `계정 ${1 + p.alts.length}개`);
   $$("[data-unlink]").forEach((b) => b.addEventListener("click", () => {
     const a = p.alts.find((x) => x.puuid === b.dataset.unlink);
@@ -1057,13 +1085,17 @@ const dday = (iso) => {
 };
 const isManual = (pu) => pu.startsWith("manual:");
 const playerOf = (pu) => BY_ID[pu] || { puuid: pu, game_name: "알 수 없는 선수", tag_line: "", grade: "D", lanes: {} };
+const acctOf = (pu) => (RAW?.players || []).find((x) => x.puuid === pu) || playerOf(pu);
 function rosterRow(pu, num, { cancel = null, flash = false } = {}) {
-  const p = playerOf(pu);
+  const p = playerOf(pu), id = riotId(acctOf(pu));
   const tier = isManual(pu) ? memberTier(p) : soloText(p.solo);
   return `<div class="roster-row ${flash ? "flash" : ""}" data-puuid="${esc(pu)}">
     <span class="num">${num}</span>
     <span class="grade ${p.grade}" style="width:28px;height:28px">${p.grade}</span>
-    <div class="who"><span class="nm">${pname(p)}</span> <span class="tagline">#${esc(p.tag_line)}</span><div class="tier">${tier}</div></div>
+    <div class="who"><span class="nm">${pname(p)}</span> <span class="tagline">${p.nickname ? esc(id) : "#" + esc(acctOf(pu).tag_line)}</span>
+      ${p.alts?.length
+        ? `<button class="copy-id has-alts" data-acct-menu="${esc(pu)}" aria-haspopup="menu" title="본캐·부캐 중 골라서 복사" aria-label="${pname(p)} 계정 골라 복사">${COPY_IC}<span class="n">${1 + p.alts.length}</span></button>`
+        : `<button class="copy-id" data-copy="${esc(id)}" title="${esc(id)} 복사 — 롤 클라이언트 초대창에 붙여넣기" aria-label="${esc(id)} 복사">${COPY_IC}</button>`}<div class="tier">${tier}</div></div>
     <div class="pills">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}${LANE_KO[p.sub_pos]}</span>` : ""}</div>
     ${cancel ? `<button class="ghost sm" data-cancel="${esc(pu)}" data-event="${cancel}" aria-label="${pname(p)} 신청 취소">취소</button>` : ""}
   </div>`;
@@ -1117,7 +1149,7 @@ function eventCard(e, me, admin) {
     ${canceled ? `<div class="ev-canceled">취소됨 · ${esc(e.canceled_by || "")}${e.cancel_reason ? ` · ${esc(e.cancel_reason)}` : ""}</div>` : ""}
     ${btn}
     ${!closed && (mineC || mineW) ? `<button class="linkish" data-signup="${e.id}">다른 사람 신청하기</button>` : ""}
-    <div class="ev-sec"><h4>참가자 ${e.confirmed.length}/${e.capacity}</h4>
+    <div class="ev-sec"><h4>참가자 ${e.confirmed.length}/${e.capacity}${e.confirmed.length ? ` <button class="ghost sm copy-all" data-copy="${esc(e.confirmed.map((x) => riotId(acctOf(x.puuid))).join("\n"))}" data-copy-label="참가자 아이디 ${e.confirmed.length}개">${COPY_IC}아이디 전체 복사</button>` : ""}</h4>
       <span class="pos-sum" title="참가 확정자의 주 포지션 수">주 포지션 ${counts.map(([l, n]) => `<span class="${n ? "" : "zero"}">${laneIcon(l)}${n}</span>`).join("")}</span></div>
     <div class="roster">${confirmedRows}</div>
     ${e.confirmed.length === e.capacity && (!closed || e.teams) ? `<div class="ev-teams" data-teams="${e.id}"></div>` : ""}

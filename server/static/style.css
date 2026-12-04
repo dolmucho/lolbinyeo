@@ -492,3 +492,16 @@ a.btn.primary { background: var(--blue); border-color: var(--blue); color: #fff;
 .acct-chip .copy:hover { color: var(--blue); }
 .acct-chip .x { font-size: 14px; }
 .acct-chip .x:hover { color: var(--red); }
+/* roster: copy a participant's Riot ID for the client's custom-game invite */
+.roster-row .copy-id { border: 0; background: none; padding: 2px 5px; color: var(--text-3); vertical-align: -2px; display: inline-flex; align-items: center; }
+.roster-row .copy-id:hover { color: var(--blue); }
+.roster-row .copy-id.has-alts { gap: 2px; }
+.roster-row .copy-id .n { font-size: 10px; font-weight: 800; }
+.acct-menu { position: fixed; z-index: 50; min-width: 220px; background: var(--surface-2); border: 1px solid var(--line); border-radius: 10px; padding: 6px; box-shadow: 0 8px 24px rgba(0,0,0,.45); }
+.acct-menu-head { font-size: 11px; color: var(--text-3); padding: 2px 6px 6px; }
+.acct-menu button { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; padding: 7px 8px; border-radius: 7px; text-align: left; font-size: 13px; }
+.acct-menu button:hover, .acct-menu button:focus-visible { background: var(--surface-3); outline: none; }
+.acct-menu button .id { flex: 1; }
+.acct-menu button svg { color: var(--text-3); }
+.acct-kind.main { background: rgba(51,140,237,.2); color: var(--blue); }
+.ev-sec .copy-all { display: inline-flex; align-items: center; gap: 5px; margin-left: 8px; vertical-align: 2px; font-weight: 600; }
