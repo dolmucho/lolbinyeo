@@ -448,7 +448,6 @@ a.btn.primary { background: var(--blue); border-color: var(--blue); color: #fff;
 .hid-row:last-child { border-bottom: 0; }
 .hid-row button { margin-left: auto; }
 
-@media (max-width: 560px) { #uploaderBtn { display: none; } #reloadBtn { display: inline-flex; } }
 
 /* ---- captain draft ---- */
 .dialog-box.wide { width: min(760px, 100%); }

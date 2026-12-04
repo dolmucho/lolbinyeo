@@ -32,7 +32,7 @@ npx wrangler@4 d1 execute naejeon --remote --command "SELECT COUNT(*) FROM games
 - 처음 켜면 업로드 토큰을 물어본다 → `config.json`의 `upload_token`을 디스코드 등 비공개로 전달. 이후엔 그냥 켜면 됨.
 - 새 버전 배포: `uploader.py`의 `VERSION` 올림 → pyinstaller 빌드 → `gh release create uploader-vX.Y ...` → Pages publish(`api.json`에 버전이 실려 구버전 창에 안내가 뜸).
 - 2.4부터 자동 확인 없음: 켤 때 한 번 + 창에서 엔터를 누를 때만 확인·전송(새 멤버 조회·솔랭 갱신 포함). 클라이언트 최근 100판 안의 놓친 내전도 따라잡음. 원본(gzip+base64)을 같이 보내 서버 `raws`에 보관.
-- 사이트는 브라우저(localStorage)에 저장된 데이터를 먼저 띄우고, 접속할 때(열어 둔 탭으로 1분 넘어 돌아올 때 포함) 최신 데이터를 뒤에서 받아 교체한다. 그 외에는 헤더 ↻ 버튼이나 내 수정 때만 다시 받고, 주기적 폴링은 없다.
+- 사이트는 브라우저(localStorage)에 저장된 데이터를 먼저 띄우고, 접속할 때(열어 둔 탭으로 1분 넘어 돌아올 때 포함) 최신 데이터를 뒤에서 받아 교체한다. 그 외에는 내 수정 때만 다시 받고, 주기적 폴링은 없다.
 - **2.0 이전 exe는 Worker에 못 올린다** (Cloudflare 1010).
 
 업로드 조건: 사용자 설정 게임 · 소환사의 협곡 · 사람 10명 · 10분 이상.

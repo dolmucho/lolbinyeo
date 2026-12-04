@@ -56,7 +56,7 @@ const keyOf = (eid, pu) => cancelKeys()[`${eid}|${pu}`];
 function setKey(eid, pu, key) { const k = cancelKeys(); if (key) k[`${eid}|${pu}`] = key; else delete k[`${eid}|${pu}`]; store.set("cancelKeys", JSON.stringify(k)); }
 const isAdminUI = () => !!store.get("adminToken");
 
-// Reads are served from local copies; a visit (see sync), the ↻ button or our own write goes back to the server.
+// Reads are served from local copies; a visit (see sync) or our own write goes back to the server.
 let dirty = false;
 const evCache = new Map(); // events URL → response
 async function api(path, opts = {}) {
@@ -1422,7 +1422,7 @@ window.addEventListener("hashchange", route);
 let loadedAt = 0;
 const DATA_KEY = "dataCache";
 function useData(data, at) {
-  RAW = data; loadedAt = at; updateFreshness();
+  RAW = data; loadedAt = at;
   const { out, rows } = Engine.compute(RAW);
   BY_ID = { ...out };
   for (const [alt, main] of Object.entries(Engine.mainMap(RAW))) if (out[main]) BY_ID[alt] = out[main];
@@ -1469,26 +1469,6 @@ async function sync(returning = false) {
 }
 document.addEventListener("visibilitychange", () => { // coming back to a tab left open counts as a visit
   if (!document.hidden && RAW && Date.now() - loadedAt > 60000) sync(true);
-});
-
-function ago(at) {
-  const min = Math.floor((Date.now() - at) / 60000);
-  return min < 1 ? "방금" : min < 60 ? `${min}분 전` : min < 1440 ? `${Math.floor(min / 60)}시간 전` : `${Math.floor(min / 1440)}일 전`;
-}
-function updateFreshness() {
-  const b = $("#reloadBtn");
-  if (!b) return;
-  b.textContent = loadedAt ? `↻ ${ago(loadedAt)}` : "↻ 새로고침";
-  b.title = "누르면 최신 기록을 불러와";
-}
-setInterval(updateFreshness, 60000);
-document.addEventListener("click", async (e) => {
-  const b = e.target.closest("#reloadBtn");
-  if (!b) return;
-  b.disabled = true;
-  evCache.clear();
-  try { await refresh(true); toast("최신 기록을 불러왔어"); route(); } catch (err) { toast(err.message); }
-  b.disabled = false;
 });
 
 function adminBadge() {
