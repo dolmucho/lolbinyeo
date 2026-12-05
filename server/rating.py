@@ -47,7 +47,8 @@ def _radar_raw(prs):
     return {k: {"value": round(v, 3), "pct": 50, "games": n} for k, v in vals.items()}
 
 
-GRADES = [(1.2, "S", 5), (0.4, "A", 4), (-0.4, "B", 3), (-1.2, "C", 2), (-math.inf, "D", 1)]
+# fixed cutoffs on the best-lane rating (~ solo ladder: S Emerald II+, A Plat III+, B Gold III+, C Silver IV+)
+GRADES = [(1900, "S", 5), (1650, "A", 4), (1450, "B", 3), (1200, "C", 2), (-math.inf, "D", 1)]
 
 
 def _tier_points(tier, division, lp):
@@ -244,16 +245,9 @@ def compute(conn):
             equal = sum(1 for y in vals if y == x)
             v["radar"][axis]["pct"] = round(100 * (below + 0.5 * equal) / len(vals)) if vals else 50
 
-    ranked = [v["best_rating"] for v in out.values() if not v["hidden"] and (v["games"] or v["solo_points"])]
-    if ranked:
-        mu = sum(ranked) / len(ranked)
-        sd = math.sqrt(sum((x - mu) ** 2 for x in ranked) / len(ranked)) or 1
-    else:
-        mu, sd = DEFAULT_BASE, 1
     for v in out.values():
-        z = (v["best_rating"] - mu) / sd if len(ranked) > 1 else 0
         for th, g, cost in GRADES:
-            if z >= th:
+            if v["best_rating"] >= th:
                 v["grade"], v["cost"] = g, cost
                 break
     return out, rows

@@ -14,7 +14,8 @@ const Engine = (() => {
     UTILITY: [["kp", 1], ["vision_pm", 1], ["wk_pm", 1], ["kda", 1], ["cc_pm", 1]],
   };
   const RADAR_AXES = ["combat", "damage", "laning", "growth", "vision", "teamplay"];
-  const GRADES = [[1.2, "S", 5], [0.4, "A", 4], [-0.4, "B", 3], [-1.2, "C", 2], [-Infinity, "D", 1]];
+  // fixed cutoffs on the best-lane rating (≈ solo ladder: S 에메랄드2+, A 플래3+, B 골드3+, C 실버4+), so only your own score moves your grade
+  const GRADES = [[1900, "S", 5], [1650, "A", 4], [1450, "B", 3], [1200, "C", 2], [-Infinity, "D", 1]];
   const round1 = (x) => Math.round(x * 10) / 10;
   const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 
@@ -180,12 +181,8 @@ const Engine = (() => {
         v.radar[axis].pct = vals.length ? Math.round((100 * (below + 0.5 * equal)) / vals.length) : 50;
       }
     }
-    const ranked = Object.values(out).filter((v) => !v.hidden && (v.games || v.solo_points)).map((v) => v.best_rating);
-    const mu = ranked.length ? avg(ranked) : DEFAULT_BASE;
-    const sd = ranked.length ? Math.sqrt(avg(ranked.map((x) => (x - mu) ** 2))) || 1 : 1;
     for (const v of Object.values(out)) {
-      const z = ranked.length > 1 ? (v.best_rating - mu) / sd : 0;
-      const [, g, cost] = GRADES.find(([th]) => z >= th);
+      const [, g, cost] = GRADES.find(([th]) => v.best_rating >= th);
       v.grade = g; v.cost = cost;
     }
     return { out, rows };
