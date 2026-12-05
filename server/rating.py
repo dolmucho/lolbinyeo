@@ -73,6 +73,16 @@ def _k(n):
     return 40 if n < 5 else 28 if n < 15 else 20
 
 
+def _perf_mult(perf):
+    """Own play scales the team result: perf 50 -> x1, 10 -> x0.6, 90 -> x1.4 on a win; a loss uses the mirror."""
+    return 1 if perf is None else max(0.6, min(1.4, 1 + (perf - 50) / 100))
+
+
+def _elo_delta(n, win, exp, perf):
+    m = _perf_mult(perf)
+    return _k(n) * (win - exp) * (m if win else 2 - m)
+
+
 def _derived(r, minutes):
     m = max(minutes, 1)
     return {
@@ -170,7 +180,7 @@ def compute(conn):
             for r in team[t]:
                 pu, lane = r["puuid"], r["lane"]
                 before = cur(pu, lane)
-                rating[pu][lane] = before + _k(count[pu][lane]) * (r["win"] - exp)
+                rating[pu][lane] = before + _elo_delta(count[pu][lane], r["win"], exp, r["perf"])
                 count[pu][lane] += 1
                 wins[pu][lane] += r["win"]
                 perf[pu][lane].append(r["perf"])

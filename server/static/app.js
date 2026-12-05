@@ -1026,7 +1026,7 @@ function renderSettings() {
     </div>
     <div class="panel" style="margin-top:16px">
       <h3 style="margin-bottom:8px">점수 계산 방식</h3>
-      <p class="hint" style="margin:0">시작 점수 = 솔랭 티어 환산(주 라인 0 / 부 라인 −100 / 그 외 −250) → 내전 결과로 라인별 Elo 갱신.
+      <p class="hint" style="margin:0">시작 점수 = 솔랭 티어 환산(주 라인 0 / 부 라인 −100 / 그 외 −250) → 내전 결과로 라인별 Elo 갱신(이긴 판은 퍼포먼스가 높을수록, 진 판은 낮을수록 크게 반영: 0.6~1.4배).
       퍼포먼스 = 같은 라인 그룹 기록과 비교한 점수(50이 평균). 등급 = 최고 라인 점수의 그룹 내 위치(S·A·B·C·D, 코스트 5~1).</p>
     </div>`;
   if (on) {

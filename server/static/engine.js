@@ -26,6 +26,9 @@ const Engine = (() => {
   };
   const soloPoints = (s) => (s ? tierPoints(s.tier, s.division, s.lp) ?? tierPoints(s.prev_tier, s.prev_division, 0) : null);
   const kFactor = (n) => (n < 5 ? 40 : n < 15 ? 28 : 20);
+  // own play scales the team result: perf 50 → ×1, 10 → ×0.6, 90 → ×1.4 on a win; a loss uses the mirror (perf 10 → ×1.4 loss)
+  const perfMult = (perf) => (perf == null ? 1 : Math.max(0.6, Math.min(1.4, 1 + (perf - 50) / 100)));
+  const eloDelta = (n, win, exp, perf) => kFactor(n) * (win - exp) * (win ? perfMult(perf) : 2 - perfMult(perf));
   const winProb = (a, b) => 1 / (1 + 10 ** ((b - a) / 400));
 
   function derived(r, minutes) {
@@ -132,7 +135,7 @@ const Engine = (() => {
         const exp = winProb(av[t], av[o]);
         for (const r of team[t]) {
           const pu = r.puuid, lane = r.lane, before = cur(pu, lane), n = (count[pu] || {})[lane] || 0;
-          rating[pu][lane] = before + kFactor(n) * (r.win - exp);
+          rating[pu][lane] = before + eloDelta(n, r.win, exp, r.perf);
           inc(count, pu, lane, 1); inc(wins, pu, lane, r.win);
           ((perf[pu] ||= {})[lane] ||= []).push(r.perf);
           (history[pu] ||= []).push({ game_id: r.game_id, created_at: r.created_at, lane, before: Math.round(before), after: Math.round(rating[pu][lane]),
