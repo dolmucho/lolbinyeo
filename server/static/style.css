@@ -190,6 +190,8 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--blue); outline-
 .ev-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .ev-kind { font-size: 12px; color: var(--text-2); font-weight: 600; }
 .ev-when { font-size: 16px; font-weight: 700; margin-top: 2px; }
+.ev-deadline { font-size: 12px; margin: 8px 0 0; }
+.ev-card.in_progress .seats .big, .cal-ev.in_progress b, .up-chip.in_progress b { color: var(--good); }
 .seats { text-align: right; flex: none; }
 .seats .big { font-size: 22px; }
 .seats .of { font-size: 14px; color: var(--text-3); font-weight: 600; }

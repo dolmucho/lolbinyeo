@@ -3,6 +3,7 @@ from datetime import datetime, timedelta, timezone
 
 KST = timezone(timedelta(hours=9))  # Korea has no DST
 CAPACITY = 10
+EVENT_DURATION = timedelta(hours=24)
 REGULAR_WEEKDAY = 5  # Saturday
 REGULAR_HOUR = 23
 
@@ -12,7 +13,8 @@ CREATE TABLE IF NOT EXISTS events (
     starts_at TEXT UNIQUE,          -- UTC ISO
     kind TEXT,                      -- regular | extra
     title TEXT,
-    created_at TEXT
+    created_at TEXT,
+    ended_at TEXT                   -- manual end; otherwise starts_at plus 24 hours
 );
 CREATE TABLE IF NOT EXISTS signups (
     id INTEGER PRIMARY KEY AUTOINCREMENT,  -- order of signup = queue order
@@ -49,12 +51,20 @@ def ensure_regular(conn):
                  (iso(next_regular()), "regular", "정기 내전", iso(utcnow())))
 
 
-def upcoming(conn):
+def list_events(conn, start=None, end=None):
     ensure_regular(conn)
-    now = iso(utcnow())
-    events = [dict(e) for e in conn.execute(
-        "SELECT * FROM events WHERE starts_at > ? ORDER BY starts_at", (now,))]
+    now = utcnow()
+    if start and end:
+        query = "SELECT * FROM events WHERE starts_at >= ? AND starts_at < ? ORDER BY starts_at"
+        args = (iso(datetime.fromisoformat(start.replace("Z", "+00:00"))),
+                iso(datetime.fromisoformat(end.replace("Z", "+00:00"))))
+    else:
+        query = "SELECT * FROM events WHERE ended_at IS NULL AND starts_at > ? ORDER BY starts_at"
+        args = (iso(now - EVENT_DURATION),)
+    events = [dict(e) for e in conn.execute(query, args)]
     for e in events:
+        e["ends_at"] = event_ends_at(e)
+        e["status"] = "scheduled" if e["starts_at"] > iso(now) else "in_progress" if e["ends_at"] > iso(now) else "ended"
         rows = [dict(r) for r in conn.execute(
             "SELECT puuid, created_at FROM signups WHERE event_id = ? ORDER BY id", (e["id"],))]
         e["confirmed"] = rows[:CAPACITY]
@@ -63,13 +73,31 @@ def upcoming(conn):
     return events
 
 
-def get_open_event(conn, event_id):
+def event_ends_at(e):
+    return e["ended_at"] or iso(datetime.fromisoformat(e["starts_at"]) + EVENT_DURATION)
+
+
+def get_event(conn, event_id):
     e = conn.execute("SELECT * FROM events WHERE id = ?", (event_id,)).fetchone()
     if not e:
         raise LookupError("없는 내전이야")
-    if e["starts_at"] <= iso(utcnow()):
-        raise ValueError("이미 시작한 내전이라 신청·취소가 마감됐어")
     return e
+
+
+def get_open_event(conn, event_id):
+    e = get_event(conn, event_id)
+    if event_ends_at(e) <= iso(utcnow()):
+        raise ValueError("종료된 내전이야")
+    return e
+
+
+def end_event(conn, event_id):
+    now = utcnow()
+    cur = conn.execute(
+        "UPDATE events SET ended_at = ? WHERE id = ? AND ended_at IS NULL AND starts_at <= ? AND starts_at > ?",
+        (iso(now), event_id, iso(now), iso(now - EVENT_DURATION)))
+    if not cur.rowcount and event_ends_at(get_event(conn, event_id)) > iso(now):
+        raise ValueError("진행 중인 내전만 종료할 수 있어")
 
 
 def queue(conn, event_id):

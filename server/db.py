@@ -89,6 +89,8 @@ def init():
         conn.executescript(SCHEMA)
         from .schedule import SCHEMA as SCHEDULE_SCHEMA
         conn.executescript(SCHEDULE_SCHEMA)
+        if "ended_at" not in {r["name"] for r in conn.execute("PRAGMA table_info(events)")}:
+            conn.execute("ALTER TABLE events ADD COLUMN ended_at TEXT")
         pcols = [r["name"] for r in conn.execute("PRAGMA table_info(players)")]
         if "profile_icon" not in pcols:
             conn.execute("ALTER TABLE players ADD COLUMN profile_icon INTEGER")

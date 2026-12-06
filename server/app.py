@@ -2,7 +2,7 @@ import json
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -235,9 +235,9 @@ def _sched(fn):
 
 
 @app.get("/api/events")
-def events():
+def events(from_: Optional[str] = Query(None, alias="from"), to: Optional[str] = None):
     with db.connect() as conn:
-        return schedule.upcoming(conn)
+        return _sched(lambda: schedule.list_events(conn, from_, to))
 
 
 class SignupReq(BaseModel):
@@ -282,6 +282,14 @@ def delete_event(event_id: int, x_admin_token: str = Header("")):
     require(x_admin_token, "admin_token")
     with db.connect() as conn:
         _sched(lambda: schedule.delete_extra(conn, event_id))
+    return {"ok": True}
+
+
+@app.post("/api/admin/events/{event_id}/end")
+def end_event(event_id: int, x_admin_token: str = Header("")):
+    require(x_admin_token, "admin_token")
+    with db.connect() as conn:
+        _sched(lambda: schedule.end_event(conn, event_id))
     return {"ok": True}
 
 

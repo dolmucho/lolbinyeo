@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS events (
     title TEXT,
     opened_by TEXT,
     canceled_at TEXT, canceled_by TEXT, cancel_reason TEXT,
+    ended_at TEXT,                  -- manual end; otherwise ends 24 hours after starts_at
     created_at TEXT,
     discord_msg_id TEXT, discord_pinged INTEGER DEFAULT 0,   -- Discord 알림 메시지(수정용 ID) / @everyone 사용 여부
     teams TEXT                      -- admin-locked team split (JSON), cleared when the confirmed roster changes

@@ -1111,13 +1111,23 @@ const HM_FMT = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", hour: 
 const hm = (iso) => HM_FMT.format(new Date(iso));
 const WD = ["일", "월", "화", "수", "목", "금", "토"];
 const dayTitle = (key) => { const [y, m, d] = key.split("-").map(Number); return `${m}월 ${d}일 (${WD[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]})`; };
-const isPast = (iso) => new Date(iso).getTime() <= Date.now();
 let cal = null;      // { y, m } month on screen
 let selDay = null;   // 'YYYY-MM-DD'
+let scheduleTimer;
+let scheduleRender = 0;
+
+function eventStatus(e, now) {
+  if (e.canceled_at) return "canceled";
+  if (Date.parse(e.starts_at) > now) return "scheduled";
+  return Date.parse(e.ends_at) <= now ? "ended" : "in_progress";
+}
+
+const EVENT_LABEL = { in_progress: "진행 중", ended: "종료", canceled: "취소" };
 
 function eventCard(e, me, admin) {
-  const canceled = !!e.canceled_at;
-  const closed = isPast(e.starts_at) || canceled;
+  const canceled = e.status === "canceled";
+  const ongoing = e.status === "in_progress";
+  const closed = canceled || e.status === "ended";
   const left = e.capacity - e.confirmed.length;
   const mine = [...e.confirmed, ...e.waitlist].map((x) => x.puuid).find((pu) => keyOf(e.id, pu));
   if (mine) me = mine;
@@ -1134,19 +1144,22 @@ function eventCard(e, me, admin) {
     : `<div class="roster-row empty"><span class="num">${i + 1}</span><span class="muted">빈 자리</span></div>`).join("");
   const seats = canceled ? `<div class="big">취소</div>${e.confirmed.length ? `<div class="lbl">${e.confirmed.length}명 신청했었어</div>` : ""}`
     : closed ? `<div class="big">종료</div><div class="lbl">${e.confirmed.length}명 참가</div>`
+    : ongoing ? `<div class="big">진행 중</div><div class="lbl">${e.confirmed.length}/${e.capacity}명 · 대기 ${e.waitlist.length}명</div>`
     : left > 0 ? `<div class="lbl">남은 자리</div><div class="big">${left}<span class="of"> / ${e.capacity}</span></div>`
     : `<div class="big">마감</div><div class="lbl">대기 ${e.waitlist.length}명</div>`;
   const actions = [
-    !closed ? `<button class="ghost sm" data-cancel-event="${e.id}">내전 취소</button>` : "",
-    admin && canceled && !isPast(e.starts_at) ? `<button class="ghost sm" data-restore="${e.id}">취소 되돌리기</button>` : "",
+    e.status === "scheduled" ? `<button class="ghost sm" data-cancel-event="${e.id}">내전 취소</button>` : "",
+    admin && ongoing ? `<button class="danger sm" data-end-event="${e.id}">내전 종료</button>` : "",
+    admin && canceled && Date.parse(e.starts_at) > Date.now() ? `<button class="ghost sm" data-restore="${e.id}">취소 되돌리기</button>` : "",
     admin ? `<button class="ghost sm" data-del-event="${e.id}">삭제</button>` : "",
   ].join("");
-  return `<section class="panel ev-card ${closed ? "closed" : ""} ${canceled ? "canceled" : ""}" aria-label="${esc(e.title)} ${whenText(e.starts_at)}">
+  return `<section class="panel ev-card ${closed ? "closed" : ""} ${e.status}" aria-label="${esc(e.title)} ${whenText(e.starts_at)}">
     <div class="ev-head">
-      <div><div class="ev-kind">${esc(e.title)}${closed ? "" : ` · ${dday(e.starts_at)}`}${e.opened_by ? ` · 개설 ${esc(e.opened_by)}` : ""}</div><div class="ev-when">${whenText(e.starts_at)}</div></div>
+      <div><div class="ev-kind">${esc(e.title)}${e.status === "scheduled" ? ` · ${dday(e.starts_at)}` : ""}${e.opened_by ? ` · 개설 ${esc(e.opened_by)}` : ""}</div><div class="ev-when">${whenText(e.starts_at)} 시작</div></div>
       <div class="seats">${seats}</div>
     </div>
     ${canceled ? `<div class="ev-canceled">취소됨 · ${esc(e.canceled_by || "")}${e.cancel_reason ? ` · ${esc(e.cancel_reason)}` : ""}</div>` : ""}
+    ${ongoing ? `<p class="muted ev-deadline">${whenText(e.ends_at)} 자동 종료</p>` : ""}
     ${btn}
     ${!closed && (mineC || mineW) ? `<button class="linkish" data-signup="${e.id}">다른 사람 신청하기</button>` : ""}
     <div class="ev-sec"><h4>참가자 ${e.confirmed.length}/${e.capacity}${e.confirmed.length ? ` <button class="ghost sm copy-all" data-copy="${esc(e.confirmed.map((x) => riotId(acctOf(x.puuid))).join("\n"))}" data-copy-label="참가자 아이디 ${e.confirmed.length}개">${COPY_IC}아이디 전체 복사</button>` : ""}</h4>
@@ -1172,7 +1185,7 @@ function calendarHtml(byDay) {
     const label = `${dayTitle(k)}${evs.length ? `, 내전 ${evs.length}개` : ""}`;
     return `<button class="cal-cell ${cls}" data-day="${k}" aria-label="${label}" aria-pressed="${k === selDay}">
       <span class="cal-d">${dt.getUTCDate()}</span>
-      ${evs.slice(0, 2).map((e) => `<span class="cal-ev ${e.canceled_at ? "canceled" : e.confirmed.length >= e.capacity ? "full" : ""}">${hm(e.starts_at)}<b>${e.canceled_at ? "취소" : `${e.confirmed.length}/${e.capacity}`}</b></span>`).join("")}
+      ${evs.slice(0, 2).map((e) => `<span class="cal-ev ${e.status} ${e.status === "scheduled" && e.confirmed.length >= e.capacity ? "full" : ""}">${hm(e.starts_at)}<b>${EVENT_LABEL[e.status] || `${e.confirmed.length}/${e.capacity}`}</b></span>`).join("")}
       ${evs.length > 2 ? `<span class="cal-more">+${evs.length - 2}</span>` : ""}
     </button>`;
   }).join("");
@@ -1187,10 +1200,15 @@ function calendarHtml(byDay) {
 }
 
 async function renderSchedule() {
+  clearTimeout(scheduleTimer);
+  const hash = location.hash;
+  const render = ++scheduleRender;
   const upcomingP = api("/api/events");
   if (!cal) {
     const up = await upcomingP;
-    selDay = up.length ? keyOfIso(up[0].starts_at) : todayKey();
+    if (render !== scheduleRender || location.hash !== hash) return;
+    const first = up.find((e) => eventStatus(e, Date.now()) !== "ended");
+    selDay = first ? keyOfIso(first.starts_at) : todayKey();
     const [y, m] = selDay.split("-").map(Number);
     cal = { y, m: m - 1 };
   }
@@ -1198,16 +1216,21 @@ async function renderSchedule() {
   const to = new Date(Date.UTC(cal.y, cal.m + 1, 1) + 14 * 86400000 - KST_OFF).toISOString();
   const [monthEvs, upcoming] = await Promise.all([
     api(`/api/events?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`), upcomingP, refresh()]);
+  if (render !== scheduleRender || location.hash !== hash) return;
+  const now = Date.now();
+  const withStatus = (e) => ({ ...e, status: eventStatus(e, now) });
+  const active = upcoming.map(withStatus).filter((e) => e.status === "scheduled" || e.status === "in_progress");
   const admin = !!store.get("adminToken");
   const me = store.get("naejeonMe");
   const byDay = {};
-  for (const e of monthEvs) (byDay[keyOfIso(e.starts_at)] ||= []).push(e);
+  const month = monthEvs.map(withStatus);
+  for (const e of month) (byDay[keyOfIso(e.starts_at)] ||= []).push(e);
   const dayEvs = byDay[selDay] || [];
   const pastDay = selDay < todayKey();
   view.innerHTML = `
     <h2 style="margin-bottom:12px">내전 일정</h2>
-    ${upcoming.length ? `<div class="up-strip" aria-label="다가오는 내전">${upcoming.slice(0, 8).map((e) => `<button class="up-chip ${keyOfIso(e.starts_at) === selDay ? "on" : ""}" data-goto="${keyOfIso(e.starts_at)}">
-        <span>${dayTitle(keyOfIso(e.starts_at))} ${hm(e.starts_at)}</span><b>${e.confirmed.length >= e.capacity ? "마감" : `${e.confirmed.length}/${e.capacity}`}</b></button>`).join("")}</div>` : ""}
+    ${active.length ? `<div class="up-strip" aria-label="진행 중이거나 예정된 내전">${active.slice(0, 8).map((e) => `<button class="up-chip ${e.status} ${keyOfIso(e.starts_at) === selDay ? "on" : ""}" data-goto="${keyOfIso(e.starts_at)}">
+        <span>${dayTitle(keyOfIso(e.starts_at))} ${hm(e.starts_at)}</span><b>${EVENT_LABEL[e.status] || (e.confirmed.length >= e.capacity ? "마감" : `${e.confirmed.length}/${e.capacity}`)}</b></button>`).join("")}</div>` : ""}
     <div class="sched-wrap">
       <div class="panel cal">${calendarHtml(byDay)}</div>
       <div class="sched-day">
@@ -1218,7 +1241,7 @@ async function renderSchedule() {
       </div>
     </div>`;
   flashIds = new Set();
-  const byId = Object.fromEntries(monthEvs.map((e) => [String(e.id), e]));
+  const byId = Object.fromEntries(month.map((e) => [String(e.id), e]));
   const go = (key) => { selDay = key; const [y, m] = key.split("-").map(Number); cal = { y, m: m - 1 }; renderSchedule(); };
   $$("[data-day]").forEach((b) => b.addEventListener("click", () => go(b.dataset.day)));
   $$("[data-goto]").forEach((b) => b.addEventListener("click", () => go(b.dataset.goto)));
@@ -1233,12 +1256,27 @@ async function renderSchedule() {
   $$("[data-cancel]").forEach((b) => b.addEventListener("click", () => cancelDialog(byId[b.dataset.event], b.dataset.cancel)));
   $$("[data-del-event]").forEach((b) => b.addEventListener("click", () => deleteEventDialog(byId[b.dataset.delEvent])));
   $$("[data-cancel-event]").forEach((b) => b.addEventListener("click", () => cancelEventDialog(byId[b.dataset.cancelEvent])));
+  $$("[data-end-event]").forEach((b) => b.addEventListener("click", () => endEventDialog(byId[b.dataset.endEvent])));
   $$("[data-restore]").forEach((b) => b.addEventListener("click", async () => {
     try { await api(`/api/admin/events/${b.dataset.restore}/restore`, { method: "POST" }); toast("취소를 되돌렸어"); renderSchedule(); }
     catch (e) { toast(e.message); }
   }));
   const oe = $("#openEvent"); if (oe) oe.addEventListener("click", () => openEventDialog(selDay));
-  $$("[data-teams]").forEach((el) => renderEventTeams(el, byId[el.dataset.teams], admin && !isPast(byId[el.dataset.teams].starts_at)));
+  $$("[data-teams]").forEach((el) => {
+    const e = byId[el.dataset.teams];
+    renderEventTeams(el, e, admin && (e.status === "scheduled" || e.status === "in_progress"));
+  });
+  const next = Math.min(...[...month, ...active].flatMap((e) => [
+    Date.parse(e.starts_at), Date.parse(e.ends_at),
+  ]).filter((time) => time > now));
+  if (Number.isFinite(next)) {
+    const redraw = () => {
+      if (render !== scheduleRender || location.hash !== hash) return;
+      if (!canRedraw()) { scheduleTimer = setTimeout(redraw, 1000); return; }
+      renderSchedule().catch((e) => toast(e.message));
+    };
+    scheduleTimer = setTimeout(redraw, Math.min(Math.max(next - Date.now(), 0), 2147483647));
+  }
 }
 
 // 10 confirmed → auto team options; admin can lock one so it stops moving when ratings change
@@ -1346,7 +1384,7 @@ function openEventDialog(day) {
   const names = [...new Set(PLAYERS.map((p) => p.nickname || p.game_name))];
   const box = openDialog(`<h3 class="dlg-title">${dayTitle(day)} 내전 열기</h3>
     <p class="hint" style="margin:2px 0 12px">한국 시간 기준이야. 정원 10명, 넘치면 대기 명단으로 받아.</p>
-    <label class="fld">시작 시간<input id="ot" type="time" value="23:00" step="600"></label>
+    <label class="fld">롤 클라이언트에서 내전을 시작할 시간<input id="ot" type="time" value="23:00" step="600"></label>
     <label class="fld">이름 (선택)<input id="on" placeholder="내전" maxlength="40"></label>
     <label class="fld">여는 사람<input id="ob" list="ob-list" placeholder="내 이름" maxlength="20" value="${esc(store.get("naejeonOpener"))}"></label>
     <datalist id="ob-list">${names.map((n) => `<option value="${esc(n)}">`).join("")}</datalist>
@@ -1387,6 +1425,22 @@ function cancelEventDialog(ev) {
   };
 }
 
+function endEventDialog(ev) {
+  const box = openDialog(`<h3 class="dlg-title">${esc(ev.title)}을(를) 종료할까?</h3>
+    <p class="hint" style="margin:6px 0 0">종료하면 참가 신청과 신청 취소가 마감돼.</p>
+    <p id="enderr" class="err"></p>
+    <div class="dlg-actions"><button id="endkeep" class="ghost">그만두기</button><button id="endgo" class="danger">내전 종료하기</button></div>`);
+  $("#endkeep", box).onclick = closeDialog;
+  $("#endgo", box).onclick = async () => {
+    const button = $("#endgo", box);
+    button.disabled = true;
+    try {
+      await api(`/api/admin/events/${ev.id}/end`, { method: "POST" });
+      closeDialog(); toast("내전을 종료했어"); renderSchedule();
+    } catch (e) { $("#enderr", box).textContent = e.message; button.disabled = false; }
+  };
+}
+
 function deleteEventDialog(ev) {
   const n = ev.confirmed.length + ev.waitlist.length;
   const box = openDialog(`<h3 class="dlg-title">${esc(ev.title)}을(를) 삭제할까?</h3>
@@ -1402,6 +1456,7 @@ function deleteEventDialog(ev) {
 
 // ================= router =================
 async function route() {
+  clearTimeout(scheduleTimer);
   hideTip();
   const [, page = "players", rawArg] = (location.hash || "#/players").split("/");
   const arg = rawArg ? decodeURIComponent(rawArg) : rawArg;
