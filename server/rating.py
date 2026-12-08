@@ -26,25 +26,43 @@ RADAR_AXES = [("combat", "전투"), ("damage", "딜"), ("laning", "라인전"),
               ("growth", "성장"), ("vision", "시야"), ("teamplay", "팀플레이")]
 
 
-def _radar_raw(prs):
-    """Lane-agnostic per-player averages; turned into group percentiles later."""
-    if not prs:
-        return None
-    n = len(prs)
-    mins = [max((r["duration"] or 0) / 60, 1) for r in prs]
-    gd = [r["gd15"] for r in prs if r["gd15"] is not None]
+RADAR_MIN = 4  # lanes with fewer games show "데이터 부족" instead of a hexagon
 
-    def avg(xs):
-        return sum(xs) / len(xs) if xs else 0
-    vals = {
-        "combat": avg([(r["kills"] + r["assists"]) / max(r["deaths"], 1) for r in prs]),
-        "damage": avg([r["dmg_share"] for r in prs]),
-        "laning": avg(gd),
-        "growth": avg([r["gold"] / m for r, m in zip(prs, mins)]),
-        "vision": avg([r["vision"] / m for r, m in zip(prs, mins)]),
-        "teamplay": avg([r["kp"] for r in prs]),
-    }
-    return {k: {"value": round(v, 3), "pct": 50, "games": n} for k, v in vals.items()}
+
+def _radar_vals(r):
+    m = max((r["duration"] or 0) / 60, 1)
+    return {"combat": (r["kills"] + r["assists"]) / max(r["deaths"], 1), "damage": r["dmg_share"],
+            "laning": r["gd15"], "growth": r["gold"] / m, "vision": r["vision"] / m, "teamplay": r["kp"]}
+
+
+def _radar_by_lane(rows):
+    """Per lane: each game ranked against every game in that lane; a player's axis = mean of those percentiles."""
+    by_lane = defaultdict(list)
+    for r in rows:
+        by_lane[r["lane"]].append({"r": r, "v": _radar_vals(r), "p": {}})
+    for lr in by_lane.values():
+        for k, _label in RADAR_AXES:
+            vals = [x["v"][k] for x in lr if x["v"][k] is not None]
+            for x in lr:
+                v = x["v"][k]
+                if v is None:
+                    continue
+                below = sum(1 for y in vals if y < v)
+                equal = sum(1 for y in vals if y == v)
+                x["p"][k] = 100 * (below + 0.5 * equal) / len(vals)
+    out = defaultdict(dict)  # puuid -> lane -> {games, ok, axes}
+    for lane, lr in by_lane.items():
+        mine = defaultdict(list)
+        for x in lr:
+            mine[x["r"]["puuid"]].append(x)
+        for pu, xs in mine.items():
+            axes = {}
+            for k, _label in RADAR_AXES:
+                has = [x for x in xs if k in x["p"]]
+                axes[k] = ({"value": round(sum(x["v"][k] for x in has) / len(has), 3),
+                            "pct": round(sum(x["p"][k] for x in has) / len(has))} if has else None)
+            out[pu][lane] = {"games": len(xs), "ok": len(xs) >= RADAR_MIN, "axes": axes}
+    return out
 
 
 # fixed cutoffs on the best-lane rating (~ solo ladder: S Emerald II+, A Plat III+, B Gold III+, C Silver IV+)
@@ -135,6 +153,7 @@ def compute(conn):
         "SELECT p.*, g.duration, g.created_at FROM parts p JOIN games g USING(game_id) "
         "WHERE g.excluded = 0 ORDER BY g.created_at, g.game_id")]
     _perf_scores(rows)
+    radars = _radar_by_lane(rows)
 
     lane_freq = defaultdict(Counter)
     for r in rows:
@@ -232,18 +251,8 @@ def compute(conn):
             "champs": [{"champion_id": c, "games": n, "wins": champ_wins[pu][c]} for c, n in top_champs[:15]],
             "profile_icon": p.get("profile_icon"),
             "history": history[pu],
-            "radar": _radar_raw([r for r in rows if r["puuid"] == pu]),
+            "radar": radars.get(pu),
         }
-
-    # radar: each axis as percentile among players who have custom games
-    with_games = [v for v in out.values() if v["radar"]]
-    for axis, _label in RADAR_AXES:
-        vals = sorted(v["radar"][axis]["value"] for v in with_games)
-        for v in with_games:
-            x = v["radar"][axis]["value"]
-            below = sum(1 for y in vals if y < x)
-            equal = sum(1 for y in vals if y == x)
-            v["radar"][axis]["pct"] = round(100 * (below + 0.5 * equal) / len(vals)) if vals else 50
 
     for v in out.values():
         for th, g in GRADES:

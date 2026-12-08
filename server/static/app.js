@@ -251,7 +251,7 @@ function trendChart(el, p) {
   $("#hit", el).addEventListener("mouseleave", () => { hideTip(); xh.setAttribute("visibility", "hidden"); xd.setAttribute("visibility", "hidden"); });
 }
 
-// radar: 6 axes as percentile within the group (50 = middle of the group)
+// radar: 6 axes as percentile (50 = middle)
 const rankText = (pct) => pct >= 50 ? `상위 ${Math.max(1, 100 - pct)}%` : `하위 ${Math.max(1, pct)}%`;
 const RADAR = [
   ["combat", "전투", (v) => `KDA ${v.toFixed(2)}`],
@@ -261,27 +261,41 @@ const RADAR = [
   ["vision", "시야", (v) => `분당 시야 점수 ${v.toFixed(2)}`],
   ["teamplay", "팀플레이", (v) => `킬 관여율 ${Math.round(v * 100)}%`],
 ];
-function radarChart(el, p) {
+// per lane: ranked against all games played in that lane; under Engine.RADAR_MIN games → "데이터 부족"
+function radarChart(el, p, lane) {
   if (!p.radar) { el.innerHTML = `<p class="muted">내전 기록이 쌓이면 보여줄게.</p>`; return; }
+  const rl = (l) => p.radar[l] || { games: 0, ok: false };
+  if (!lane) {
+    const ok = LANES.filter((l) => rl(l).ok).sort((a, b) => rl(b).games - rl(a).games);
+    lane = (p.main_pos && rl(p.main_pos).ok && p.main_pos) || ok[0] || [...LANES].sort((a, b) => rl(b).games - rl(a).games)[0];
+  }
+  const cur = rl(lane);
+  const tabs = `<div class="seg" style="flex-wrap:wrap;margin-bottom:8px">${LANES.map((l) => `<button data-rl="${l}" class="${l === lane ? "on" : ""}" title="${LANE_KO[l]} ${rl(l).games}판">${laneIcon(l)}<span style="font-size:12px;font-variant-numeric:tabular-nums">${rl(l).games}</span></button>`).join("")}</div>`;
+  const bind = () => { $$("[data-rl]", el).forEach((b) => b.addEventListener("click", () => radarChart(el, p, b.dataset.rl))); bindTips(el); };
+  if (!cur.ok) {
+    el.innerHTML = `${tabs}<p class="muted" style="padding:48px 0;text-align:center">${LANE_KO[lane]} 데이터 부족 (${cur.games}판)<br><span style="font-size:12px">${Engine.RADAR_MIN}판부터 보여줘</span></p>`;
+    bind(); return;
+  }
+  const A = (k) => cur.axes[k];
   const W = 320, H = 280, cx = 160, cy = 142, R = 96, n = RADAR.length;
   const ang = (i) => -Math.PI / 2 + (i * 2 * Math.PI) / n;
   const pt = (i, r) => [cx + Math.cos(ang(i)) * r, cy + Math.sin(ang(i)) * r];
   const ring = (f) => RADAR.map((_, i) => pt(i, R * f).map((v) => v.toFixed(1)).join(",")).join(" ");
-  const data = RADAR.map(([k], i) => pt(i, R * Math.max(0.04, p.radar[k].pct / 100)));
-  el.innerHTML = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="능력치 레이더">
+  const data = RADAR.map(([k], i) => pt(i, R * Math.max(0.04, (A(k) ? A(k).pct : 0) / 100)));
+  el.innerHTML = `${tabs}<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="${LANE_KO[lane]} 능력치 레이더">
     ${[0.25, 0.5, 0.75, 1].map((f) => `<polygon points="${ring(f)}" fill="none" stroke="${f === 0.5 ? COL.axis : COL.grid}" ${f === 0.5 ? 'stroke-dasharray="3 3"' : ""}/>`).join("")}
     ${RADAR.map((_, i) => { const [x, y] = pt(i, R); return `<line x1="${cx}" y1="${cy}" x2="${x}" y2="${y}" stroke="${COL.grid}"/>`; }).join("")}
     <polygon points="${data.map((d) => d.join(",")).join(" ")}" fill="${COL.blue}" fill-opacity=".22" stroke="${COL.blue}" stroke-width="2" stroke-linejoin="round"/>
     ${RADAR.map(([k, label], i) => {
-      const [x, y] = pt(i, R + 22), [dx, dy] = data[i], v = p.radar[k];
+      const [x, y] = pt(i, R + 22), [dx, dy] = data[i], v = A(k);
       const anchor = Math.abs(x - cx) < 4 ? "middle" : x > cx ? "start" : "end";
       return `<circle cx="${dx}" cy="${dy}" r="4" fill="${COL.blue}" stroke="${COL.surface}" stroke-width="2"/>
         <text x="${x}" y="${y}" text-anchor="${anchor}" style="fill:var(--text);font-weight:700;font-size:12px">${label}</text>
-        <text x="${x}" y="${y + 14}" text-anchor="${anchor}">${rankText(v.pct)}</text>
-        <circle cx="${dx}" cy="${dy}" r="16" fill="transparent" data-tip="<b>${label}</b> · 그룹 내 ${rankText(v.pct)}<br>${RADAR[i][2](v.value)}"/>`;
+        <text x="${x}" y="${y + 14}" text-anchor="${anchor}">${v ? rankText(v.pct) : "—"}</text>
+        <circle cx="${dx}" cy="${dy}" r="16" fill="transparent" data-tip="<b>${label}</b> · ${LANE_KO[lane]} 판 중 ${v ? rankText(v.pct) : "기록 없음"}${v ? `<br>평균 ${RADAR[i][2](v.value)}` : ""}"/>`;
     }).join("")}
-  </svg><div class="legend"><span><i style="background:${COL.blue}"></i>${pname(p)}</span><span class="muted">점선 = 그룹 중간값</span></div>`;
-  bindTips(el);
+  </svg><div class="legend"><span><i style="background:${COL.blue}"></i>${pname(p)} · ${LANE_KO[lane]} ${cur.games}판</span><span class="muted">점선 = ${LANE_KO[lane]} 중간값</span></div>`;
+  bind();
 }
 
 // lane breakdown: games per lane (one measure → one color), rating & winrate as text

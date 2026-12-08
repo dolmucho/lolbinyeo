@@ -64,18 +64,42 @@ const Engine = (() => {
     }
     for (const r of rows) delete r._d;
   }
-  function radarRaw(prs) {
-    if (!prs.length) return null;
-    const mins = prs.map((r) => Math.max((r.duration || 0) / 60, 1));
-    const vals = {
-      combat: avg(prs.map((r) => (r.kills + r.assists) / Math.max(r.deaths, 1))),
-      damage: avg(prs.map((r) => r.dmg_share)),
-      laning: avg(prs.filter((r) => r.gd15 != null).map((r) => r.gd15)),
-      growth: avg(prs.map((r, i) => r.gold / mins[i])),
-      vision: avg(prs.map((r, i) => r.vision / mins[i])),
-      teamplay: avg(prs.map((r) => r.kp)),
-    };
-    return Object.fromEntries(Object.entries(vals).map(([k, v]) => [k, { value: Math.round(v * 1000) / 1000, pct: 50, games: prs.length }]));
+  // radar per lane: each game ranked against every game played in that lane (support vision vs support vision),
+  // a player's axis = average of those per-game percentiles; lanes under RADAR_MIN games show "데이터 부족"
+  const RADAR_MIN = 4;
+  const radarVals = (r) => {
+    const m = Math.max((r.duration || 0) / 60, 1);
+    return { combat: (r.kills + r.assists) / Math.max(r.deaths, 1), damage: r.dmg_share, laning: r.gd15,
+      growth: r.gold / m, vision: r.vision / m, teamplay: r.kp };
+  };
+  function radarByLane(rows) {
+    const byLane = {};
+    for (const r of rows) (byLane[r.lane] ||= []).push({ r, v: radarVals(r), p: {} });
+    for (const lr of Object.values(byLane)) {
+      for (const k of RADAR_AXES) {
+        const vals = lr.map((x) => x.v[k]).filter((v) => v != null);
+        for (const x of lr) {
+          const v = x.v[k];
+          if (v == null) continue;
+          const below = vals.filter((y) => y < v).length, equal = vals.filter((y) => y === v).length;
+          x.p[k] = (100 * (below + 0.5 * equal)) / vals.length;
+        }
+      }
+    }
+    const out = {}; // puuid -> lane -> { games, ok, axes: { k: { value, pct } | null } }
+    for (const [lane, lr] of Object.entries(byLane)) {
+      const mine = {};
+      for (const x of lr) (mine[x.r.puuid] ||= []).push(x);
+      for (const [pu, xs] of Object.entries(mine)) {
+        const axes = {};
+        for (const k of RADAR_AXES) {
+          const has = xs.filter((x) => x.p[k] != null);
+          axes[k] = has.length ? { value: Math.round(avg(has.map((x) => x.v[k])) * 1000) / 1000, pct: Math.round(avg(has.map((x) => x.p[k]))) } : null;
+        }
+        (out[pu] ||= {})[lane] = { games: xs.length, ok: xs.length >= RADAR_MIN, axes };
+      }
+    }
+    return out;
   }
   const cmpGame = (a, b) => (a.created_at || "").localeCompare(b.created_at || "") || a.game_id - b.game_id;
 
@@ -104,6 +128,7 @@ const Engine = (() => {
       .map((p) => ({ ...p, acct: p.puuid, puuid: M(p.puuid), duration: gm[p.game_id].duration, created_at: gm[p.game_id].created_at }))
       .sort(cmpGame);
     perfScores(rows);
+    const radars = radarByLane(rows);
 
     const laneFreq = {};
     for (const r of rows) { const f = (laneFreq[r.puuid] ||= {}); f[r.lane] = (f[r.lane] || 0) + 1; }
@@ -168,18 +193,10 @@ const Engine = (() => {
         lanes, games: total, wins: Object.values(wins[pu] || {}).reduce((a, b) => a + b, 0),
         best_lane: best, best_rating: lanes[best].rating, delta: lanes[best].rating - lanes[best].initial,
         champ_pool: cl.length, top3_share: total ? Math.round((top3 / total) * 100) / 100 : null, champs: cl.slice(0, 15),
-        profile_icon: p.profile_icon, lookup_failed: p.lookup_failed, history: history[pu] || [], radar: radarRaw(rows.filter((r) => r.puuid === pu)),
+        profile_icon: p.profile_icon, lookup_failed: p.lookup_failed, history: history[pu] || [], radar: radars[pu] || null,
         alts: (altsOf[pu] || []).map((a) => ({ puuid: a.puuid, game_name: a.game_name, tag_line: a.tag_line })),
         solo_from: soloFrom[pu] && soloFrom[pu] !== pu ? everyone[soloFrom[pu]] && `${everyone[soloFrom[pu]].game_name}#${everyone[soloFrom[pu]].tag_line}` : null,
       };
-    }
-    const withGames = Object.values(out).filter((v) => v.radar);
-    for (const axis of RADAR_AXES) {
-      const vals = withGames.map((v) => v.radar[axis].value);
-      for (const v of withGames) {
-        const x = v.radar[axis].value, below = vals.filter((y) => y < x).length, equal = vals.filter((y) => y === x).length;
-        v.radar[axis].pct = vals.length ? Math.round((100 * (below + 0.5 * equal)) / vals.length) : 50;
-      }
     }
     for (const v of Object.values(out)) {
       v.grade = GRADES.find(([th]) => v.best_rating >= th)[1];
@@ -259,5 +276,5 @@ const Engine = (() => {
     return { win_prob_blue: Math.round(winProb(b.rawAvg, r.rawAvg) * 1000) / 1000, blue: b, red: r };
   }
 
-  return { compute, buildTeams, evalSplit, mainMap, LANES };
+  return { RADAR_MIN, compute, buildTeams, evalSplit, mainMap, LANES };
 })();
