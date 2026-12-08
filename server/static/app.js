@@ -616,6 +616,7 @@ function positionsDialog(p) {
   };
 }
 
+const MATCH_PAGE = 20;
 async function renderPlayer(puuid) {
   if (!BY_ID[puuid]) await refresh(true);
   if (!BY_ID[puuid]) throw new Error("없는 선수야");
@@ -646,9 +647,21 @@ async function renderPlayer(puuid) {
           <div class="panel"><div class="panel-head"><h3>능력치</h3></div><div id="radar"></div></div>
           <div class="panel"><div class="panel-head"><h3>내전 점수 추이</h3></div><div id="trend"></div></div>
         </div>
-        <div class="mm-list">${matches.map((g) => myMatchRow(g, puuid)).join("") || ""}</div>
+        <div class="mm-list" id="mmList"></div>
+        <button class="ghost" id="mmMore" style="width:100%;margin-top:8px" hidden></button>
       </section>
     </div>`;
+  // match list: 20 at a time (each row is ~30 images), "더 보기" appends the next 20
+  let shown = 0;
+  const more = () => {
+    $("#mmList").insertAdjacentHTML("beforeend", matches.slice(shown, shown + MATCH_PAGE).map((g) => myMatchRow(g, puuid)).join(""));
+    shown = Math.min(shown + MATCH_PAGE, matches.length);
+    const left = matches.length - shown, b = $("#mmMore");
+    b.hidden = left <= 0;
+    b.textContent = `더 보기 (${left}판 남음)`;
+  };
+  more();
+  $("#mmMore").onclick = more;
   radarChart($("#radar"), p);
   trendChart($("#trend"), p);
   $("#editPos").onclick = () => positionsDialog(p);
