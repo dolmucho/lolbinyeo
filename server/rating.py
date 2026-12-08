@@ -48,7 +48,7 @@ def _radar_raw(prs):
 
 
 # fixed cutoffs on the best-lane rating (~ solo ladder: S Emerald II+, A Plat III+, B Gold III+, C Silver IV+)
-GRADES = [(1900, "S", 5), (1650, "A", 4), (1450, "B", 3), (1200, "C", 2), (-math.inf, "D", 1)]
+GRADES = [(1900, "S"), (1650, "A"), (1450, "B"), (1200, "C"), (-math.inf, "D")]
 
 
 def _tier_points(tier, division, lp):
@@ -246,9 +246,9 @@ def compute(conn):
             v["radar"][axis]["pct"] = round(100 * (below + 0.5 * equal) / len(vals)) if vals else 50
 
     for v in out.values():
-        for th, g, cost in GRADES:
+        for th, g in GRADES:
             if v["best_rating"] >= th:
-                v["grade"], v["cost"] = g, cost
+                v["grade"] = g
                 break
     return out, rows
 

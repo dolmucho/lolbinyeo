@@ -421,7 +421,7 @@ function renderPlayers() {
             <div style="display:flex;gap:4px;margin-top:6px">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}${LANE_KO[p.sub_pos]}</span>` : ""}</div>
           </div></div>
         <div class="card-mid">
-          <div><div class="big">${lr.rating}</div><div class="lbl">${LANE_KO[l]} 점수 · 코스트 ${p.cost}</div></div>
+          <div><div class="big">${lr.rating}</div><div class="lbl">${LANE_KO[l]} 점수</div></div>
           <div style="text-align:right">${sparkline(p)}<div class="lbl">내전 누적 ${signed((p.history || []).reduce((s, g) => s + g.after - g.before, 0))}</div></div>
         </div>
         <div class="card-foot">
@@ -464,7 +464,7 @@ function naejeonCard(p) {
   return `<div class="panel side-card"><h3>내전 점수</h3>
     <div class="rank-row"><span class="grade lg ${p.grade}" style="width:56px;height:56px;font-size:28px;border-radius:14px">${p.grade}</span>
       <div><div class="rank-tier">${laneIcon(p.best_lane)} ${p.best_rating}</div>
-      <div class="rank-lp">${LANE_KO[p.best_lane]} · 코스트 ${p.cost}</div>
+      <div class="rank-lp">${LANE_KO[p.best_lane]}</div>
       <div style="font-size:12px">솔랭 대비 ${signed(p.delta)}</div></div></div>
     <div class="mini-stats"><span><b>${p.games}</b>판</span><span><b>${p.wins}</b>승 <b>${p.games - p.wins}</b>패</span><span class="${wrCls(p.wins, p.games)}"><b>${pct(p.wins, p.games)}</b></span></div></div>`;
 }
@@ -1027,7 +1027,7 @@ function renderSettings() {
     <div class="panel" style="margin-top:16px">
       <h3 style="margin-bottom:8px">점수 계산 방식</h3>
       <p class="hint" style="margin:0">시작 점수 = 솔랭 티어 환산(주 라인 0 / 부 라인 −100 / 그 외 −250) → 내전 결과로 라인별 Elo 갱신(이긴 판은 퍼포먼스가 높을수록, 진 판은 낮을수록 크게 반영: 0.6~1.4배).
-      퍼포먼스 = 같은 라인 그룹 기록과 비교한 점수(50이 평균). 등급 = 최고 라인 점수 기준 S 1900↑ · A 1650↑ · B 1450↑ · C 1200↑ · D(코스트 5~1).</p>
+      퍼포먼스 = 같은 라인 그룹 기록과 비교한 점수(50이 평균). 등급 = 최고 라인 점수 기준 S 1900↑ · A 1650↑ · B 1450↑ · C 1200↑ · D.</p>
     </div>`;
   if (on) {
     $("#logout").onclick = () => { store.set("adminToken", ""); adminBadge(); toast("로그아웃했어"); renderSettings(); };

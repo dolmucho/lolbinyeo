@@ -15,7 +15,7 @@ const Engine = (() => {
   };
   const RADAR_AXES = ["combat", "damage", "laning", "growth", "vision", "teamplay"];
   // fixed cutoffs on the best-lane rating (≈ solo ladder: S 에메랄드2+, A 플래3+, B 골드3+, C 실버4+), so only your own score moves your grade
-  const GRADES = [[1900, "S", 5], [1650, "A", 4], [1450, "B", 3], [1200, "C", 2], [-Infinity, "D", 1]];
+  const GRADES = [[1900, "S"], [1650, "A"], [1450, "B"], [1200, "C"], [-Infinity, "D"]];
   const round1 = (x) => Math.round(x * 10) / 10;
   const avg = (xs) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0);
 
@@ -182,8 +182,7 @@ const Engine = (() => {
       }
     }
     for (const v of Object.values(out)) {
-      const [, g, cost] = GRADES.find(([th]) => v.best_rating >= th);
-      v.grade = g; v.cost = cost;
+      v.grade = GRADES.find(([th]) => v.best_rating >= th)[1];
     }
     return { out, rows };
   }
