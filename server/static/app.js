@@ -265,17 +265,16 @@ const RADAR = [
 function radarChart(el, p, lane) {
   if (!p.radar) { el.innerHTML = `<p class="muted">내전 기록이 쌓이면 보여줄게.</p>`; return; }
   const rl = (l) => p.radar[l] || { games: 0, ok: false };
-  if (!lane) {
-    const ok = LANES.filter((l) => rl(l).ok).sort((a, b) => rl(b).games - rl(a).games);
-    lane = (p.main_pos && rl(p.main_pos).ok && p.main_pos) || ok[0] || [...LANES].sort((a, b) => rl(b).games - rl(a).games)[0];
+  const ok = LANES.filter((l) => rl(l).ok).sort((a, b) => rl(b).games - rl(a).games); // only lanes with enough games get a tab
+  if (!ok.length) {
+    const most = [...LANES].sort((a, b) => rl(b).games - rl(a).games)[0];
+    el.innerHTML = `<p class="muted" style="padding:48px 0;text-align:center">데이터 부족 (최다 ${LANE_KO[most]} ${rl(most).games}판)<br><span style="font-size:12px">한 라인 ${Engine.RADAR_MIN}판부터 보여줘</span></p>`;
+    return;
   }
+  if (!ok.includes(lane)) lane = ok.includes(p.main_pos) ? p.main_pos : ok[0];
   const cur = rl(lane);
-  const tabs = `<div class="seg" style="flex-wrap:wrap;margin-bottom:8px">${LANES.map((l) => `<button data-rl="${l}" class="${l === lane ? "on" : ""}" title="${LANE_KO[l]} ${rl(l).games}판">${laneIcon(l)}<span style="font-size:12px;font-variant-numeric:tabular-nums">${rl(l).games}</span></button>`).join("")}</div>`;
+  const tabs = ok.length < 2 ? "" : `<div class="seg" style="flex-wrap:wrap;margin-bottom:8px">${ok.map((l) => `<button data-rl="${l}" class="${l === lane ? "on" : ""}">${laneIcon(l)}${LANE_KO[l]}</button>`).join("")}</div>`;
   const bind = () => { $$("[data-rl]", el).forEach((b) => b.addEventListener("click", () => radarChart(el, p, b.dataset.rl))); bindTips(el); };
-  if (!cur.ok) {
-    el.innerHTML = `${tabs}<p class="muted" style="padding:48px 0;text-align:center">${LANE_KO[lane]} 데이터 부족 (${cur.games}판)<br><span style="font-size:12px">${Engine.RADAR_MIN}판부터 보여줘</span></p>`;
-    bind(); return;
-  }
   const A = (k) => cur.axes[k];
   const W = 320, H = 280, cx = 160, cy = 142, R = 96, n = RADAR.length;
   const ang = (i) => -Math.PI / 2 + (i * 2 * Math.PI) / n;

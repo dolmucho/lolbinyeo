@@ -65,8 +65,8 @@ const Engine = (() => {
     for (const r of rows) delete r._d;
   }
   // radar per lane: each game ranked against every game played in that lane (support vision vs support vision),
-  // a player's axis = average of those per-game percentiles; lanes under RADAR_MIN games show "데이터 부족"
-  const RADAR_MIN = 4;
+  // a player's axis = average of those per-game percentiles; lanes under RADAR_MIN games get no hexagon
+  const RADAR_MIN = 1;
   const radarVals = (r) => {
     const m = Math.max((r.duration || 0) / 60, 1);
     return { combat: (r.kills + r.assists) / Math.max(r.deaths, 1), damage: r.dmg_share, laning: r.gd15,

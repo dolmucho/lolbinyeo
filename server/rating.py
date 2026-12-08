@@ -26,7 +26,7 @@ RADAR_AXES = [("combat", "전투"), ("damage", "딜"), ("laning", "라인전"),
               ("growth", "성장"), ("vision", "시야"), ("teamplay", "팀플레이")]
 
 
-RADAR_MIN = 4  # lanes with fewer games show "데이터 부족" instead of a hexagon
+RADAR_MIN = 1  # any lane with a game gets a hexagon (was 4; user wants data shown from the first game)
 
 
 def _radar_vals(r):
