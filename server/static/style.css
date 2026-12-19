@@ -58,6 +58,8 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 .lane-ic { width: 18px; height: 18px; display: inline-block; vertical-align: middle; opacity: .9; }
 .lane-pill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px 2px 4px; border-radius: 999px; background: var(--surface-2); border: 1px solid var(--line); font-size: 12px; color: var(--text-2); }
 .lane-pill.main { color: var(--gold); border-color: rgba(217,164,65,.45); }
+.lane-pill.avoid { color: var(--red); border-color: rgba(235,98,99,.45); }
+.position-pills { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
 .crest { width: 20px; height: 20px; display: inline-block; vertical-align: -5px; }
 .champ { width: 28px; height: 28px; border-radius: 7px; display: inline-block; vertical-align: middle; }
 .champ.sm { width: 22px; height: 22px; border-radius: 5px; }
@@ -159,6 +161,7 @@ input:focus, select:focus { outline: 2px solid var(--blue); outline-offset: -1px
 .matchup .mid { display: flex; justify-content: center; }
 .mbar { height: 8px; border-radius: 4px; }
 .matchup .off { color: var(--gold); font-size: 11px; }
+.matchup .off.avoid { color: var(--red); }
 
 @media (max-width: 860px) {
   .grid2, .grid2.w57, .grid2.w48, .grid3 { grid-template-columns: 1fr; }
@@ -210,7 +213,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--blue); outline-
 .roster-row .who { min-width: 0; }
 .roster-row .nm { font-size: 15px; font-weight: 700; }
 .roster-row .tier { font-size: 12px; color: var(--text-2); margin-top: 1px; }
-.roster-row .pills { display: flex; gap: 4px; }
+.roster-row .pills { display: flex; flex-wrap: wrap; gap: 4px; }
 .roster-row.empty { grid-template-columns: 52px 1fr; min-height: 45px; }
 .roster-row.flash { animation: flash 2.4s ease-out; }
 @keyframes flash { 0%, 50% { background: var(--surface-3); } 100% { background: transparent; } }
@@ -423,6 +426,7 @@ button:focus-visible, a:focus-visible { outline: 2px solid var(--blue); outline-
 .pos-pick { display: flex; flex-wrap: wrap; gap: 6px; }
 .pos-pick button { display: inline-flex; align-items: center; gap: 5px; padding: 6px 10px; font-size: 13px; }
 .pos-pick button.on { border-color: var(--blue); background: rgba(51,140,237,.15); }
+.pos-pick[data-kind="avoid"] button.on { border-color: var(--red); background: rgba(235,98,99,.15); }
 .profile-meta #editPos { margin-left: 2px; }
 
 .alt-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }

@@ -3,6 +3,8 @@ CREATE TABLE IF NOT EXISTS players (
     game_name TEXT, tag_line TEXT,
     nickname TEXT,
     main_pos TEXT, sub_pos TEXT,
+    extra_sub_positions TEXT NOT NULL DEFAULT '[]',
+    avoid_positions TEXT NOT NULL DEFAULT '[]',
     hidden INTEGER DEFAULT 0,
     profile_icon INTEGER,
     updated_at TEXT,

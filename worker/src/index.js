@@ -26,6 +26,13 @@ async function body(req) {
   try { return await req.json(); } catch { throw new HttpError(400, "요청 형식이 틀렸어"); }
 }
 
+function positionList(lanes) {
+  if (!Array.isArray(lanes) || lanes.length > LANES.length || lanes.some((lane) => !LANES.includes(lane))) {
+    throw new HttpError(400, "라인 목록이 틀렸어");
+  }
+  return [...new Set(lanes)];
+}
+
 // ---------- games ----------
 // pending=true → players first seen here stay hidden until an admin approves the game
 async function upsertPlayers(db, rows, pending = false) {
@@ -126,14 +133,19 @@ async function reparse(db, gid) {
 async function data(env) {
   const db = env.DB;
   const [players, solo, games, parts, links] = await db.batch([
-    db.prepare("SELECT puuid, game_name, tag_line, nickname, main_pos, sub_pos, hidden, profile_icon, lookup_failed, pending_only FROM players"),
+    db.prepare("SELECT puuid, game_name, tag_line, nickname, main_pos, sub_pos, extra_sub_positions, avoid_positions, hidden, profile_icon, lookup_failed, pending_only FROM players"),
     db.prepare("SELECT * FROM solo"),
     db.prepare("SELECT game_id, created_at, duration, winner, excluded, pending, has_timeline, upload_count, lane_confident, summary FROM games ORDER BY created_at DESC"),
     db.prepare(`SELECT game_id, ${PART_COLS.join(", ")} FROM parts`),
     db.prepare("SELECT alt_puuid, main_puuid FROM account_links"),
   ]);
   for (const g of games.results) g.summary = g.summary ? JSON.parse(g.summary) : null;
-  return { players: players.results, solo: solo.results, games: games.results, parts: parts.results, links: links.results };
+  const profiles = players.results.map(({ extra_sub_positions, avoid_positions, ...p }) => {
+    const sub = [...new Set([p.sub_pos, ...JSON.parse(extra_sub_positions)])].filter((lane) => lane && lane !== p.main_pos);
+    const avoid = JSON.parse(avoid_positions).filter((lane) => lane !== p.main_pos && !sub.includes(lane));
+    return { ...p, sub_pos: sub[0] || null, sub_positions: sub, avoid_positions: avoid };
+  });
+  return { players: profiles, solo: solo.results, games: games.results, parts: parts.results, links: links.results };
 }
 
 // ---------- schedule ----------
@@ -189,17 +201,27 @@ async function findOrAddPlayer(db, riotId, allowAdd = true) {
   return [puuid, true];
 }
 // A Riot-ID placeholder (manual:…) becomes the real account found by an uploader.
+function copyManualPreferences(db, manual, real) {
+  return db.prepare(`UPDATE players SET nickname = COALESCE(nickname, ?), main_pos = COALESCE(main_pos, ?),
+    extra_sub_positions = CASE WHEN sub_pos IS NULL AND extra_sub_positions = '[]' THEN ? ELSE extra_sub_positions END,
+    sub_pos = COALESCE(sub_pos, ?),
+    avoid_positions = CASE WHEN avoid_positions = '[]' THEN ? ELSE avoid_positions END WHERE puuid = ?`)
+    .bind(manual.nickname, manual.main_pos, manual.extra_sub_positions, manual.sub_pos, manual.avoid_positions, real);
+}
+
 async function adoptManual(db, manual, real, name, tag, icon) {
   const m = await db.prepare("SELECT * FROM players WHERE puuid = ?").bind(manual).first();
   if (!m) return false;
   const exists = await db.prepare("SELECT 1 FROM players WHERE puuid = ?").bind(real).first();
   const stmts = [];
   if (exists) {
-    stmts.push(db.prepare("UPDATE players SET nickname = COALESCE(nickname, ?), main_pos = COALESCE(main_pos, ?), sub_pos = COALESCE(sub_pos, ?), profile_icon = COALESCE(profile_icon, ?) WHERE puuid = ?")
-      .bind(m.nickname, m.main_pos, m.sub_pos, icon ?? null, real));
+    stmts.push(copyManualPreferences(db, m, real), db.prepare("UPDATE players SET profile_icon = COALESCE(profile_icon, ?) WHERE puuid = ?")
+      .bind(icon ?? null, real));
   } else {
-    stmts.push(db.prepare(`INSERT INTO players (puuid, game_name, tag_line, nickname, main_pos, sub_pos, hidden, profile_icon, updated_at, pending_only, lookup_failed)
-      VALUES (?,?,?,?,?,?,?,?,?,0,0)`).bind(real, name || m.game_name, tag || m.tag_line, m.nickname, m.main_pos, m.sub_pos, m.hidden || 0, icon ?? null, nowIso()));
+    stmts.push(db.prepare(`INSERT INTO players (puuid, game_name, tag_line, nickname, main_pos, sub_pos, extra_sub_positions, avoid_positions,
+      hidden, profile_icon, updated_at, pending_only, lookup_failed) VALUES (?,?,?,?,?,?,?,?,?,?,?,0,0)`)
+      .bind(real, name || m.game_name, tag || m.tag_line, m.nickname, m.main_pos, m.sub_pos,
+        m.extra_sub_positions, m.avoid_positions, m.hidden || 0, icon ?? null, nowIso()));
   }
   stmts.push(
     db.prepare("DELETE FROM signups WHERE puuid = ? AND event_id IN (SELECT event_id FROM signups WHERE puuid = ?)").bind(manual, real),
@@ -219,8 +241,7 @@ async function mergeManual(db, puuid, name, tag) {
     await db.batch([
       db.prepare("DELETE FROM signups WHERE puuid = ? AND event_id IN (SELECT event_id FROM signups WHERE puuid = ?)").bind(m.puuid, puuid),
       db.prepare("UPDATE signups SET puuid = ? WHERE puuid = ?").bind(puuid, m.puuid),
-      db.prepare("UPDATE players SET nickname = COALESCE(nickname, ?), main_pos = COALESCE(main_pos, ?), sub_pos = COALESCE(sub_pos, ?) WHERE puuid = ?")
-        .bind(m.nickname, m.main_pos, m.sub_pos, puuid),
+      copyManualPreferences(db, m, puuid),
       db.prepare("UPDATE OR IGNORE account_links SET alt_puuid = ? WHERE alt_puuid = ?").bind(puuid, m.puuid),
       db.prepare("UPDATE account_links SET main_puuid = ? WHERE main_puuid = ?").bind(puuid, m.puuid),
       db.prepare("DELETE FROM account_links WHERE alt_puuid = main_puuid OR alt_puuid = ?").bind(m.puuid),
@@ -333,13 +354,23 @@ async function route(req, env, ctx) {
     }
   }
 
-  // anyone can set a player's main/sub position ("" = automatic from custom-game history)
+  // Anyone can edit position preferences. An empty choice is unset.
   if (m === "POST" && seg[2] === "players" && seg[3] && seg[4] === "positions") {
     const b = await body(req);
-    const main = b.main_pos || null, sub = b.sub_pos || null;
-    for (const pos of [main, sub]) if (pos && !LANES.includes(pos)) throw new HttpError(400, "라인 이름이 틀렸어");
-    if (main && main === sub) throw new HttpError(400, "주 포지션과 부 포지션이 같아");
-    const r = await db.prepare("UPDATE players SET main_pos = ?, sub_pos = ? WHERE puuid = ?").bind(main, sub, seg[3]).run();
+    if (!b || typeof b !== "object" || Array.isArray(b)) throw new HttpError(400, "요청 형식이 틀렸어");
+    const main = b.main_pos === "" ? null : b.main_pos ?? null;
+    if (main !== null && !LANES.includes(main)) throw new HttpError(400, "라인 이름이 틀렸어");
+    const hasLists = Object.hasOwn(b, "sub_positions") || Object.hasOwn(b, "avoid_positions");
+    const sub = positionList(hasLists ? b.sub_positions : (b.sub_pos ? [b.sub_pos] : []));
+    const avoid = hasLists ? positionList(b.avoid_positions) : [];
+    if (sub.includes(main) || avoid.includes(main) || sub.some((lane) => avoid.includes(lane))) {
+      throw new HttpError(400, "한 라인은 한 종류로만 지정할 수 있어");
+    }
+    const first = sub[0] || null;
+    const r = hasLists
+      ? await db.prepare("UPDATE players SET main_pos = ?, sub_pos = ?, extra_sub_positions = ?, avoid_positions = ? WHERE puuid = ?")
+        .bind(main, first, JSON.stringify(sub.slice(1)), JSON.stringify(avoid), seg[3]).run()
+      : await db.prepare("UPDATE players SET main_pos = ?, sub_pos = ? WHERE puuid = ?").bind(main, first, seg[3]).run();
     if (!r.meta.changes) throw new HttpError(404, "없는 선수야");
     return { ok: true };
   }

@@ -12,6 +12,7 @@ const CDRAGON = "https://raw.communitydragon.org/latest/plugins";
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
+const isImeKey = (event) => event.isComposing || event.keyCode === 229;
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const pct = (a, b) => (b ? Math.round((a / b) * 100) + "%" : "-");
 const fmtSigned = (n) => (n > 0 ? "+" : "") + n.toLocaleString();
@@ -135,7 +136,7 @@ document.addEventListener("click", (e) => {
   if (b) copyText(b.dataset.copy, b.dataset.copyLabel || b.dataset.copy);
   if (!e.target.closest(".acct-menu-head")) closeAcctMenu();
 });
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeAcctMenu(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !isImeKey(e)) closeAcctMenu(); });
 window.addEventListener("scroll", closeAcctMenu, { passive: true });
 window.addEventListener("hashchange", closeAcctMenu);
 // "본캐 이름#태그 [복사]" chip; alts also get an unlink ×
@@ -411,27 +412,52 @@ function addMemberDialog() {
     } catch (e) { $("#merr", box).textContent = e.message; b.disabled = false; b.textContent = "추가하기"; }
   };
   $("#mgo", box).onclick = go;
-  $("#mr", box).addEventListener("keydown", (e) => { if (e.key === "Enter") go(); });
+  $("#mr", box).addEventListener("keydown", (e) => { if (e.key === "Enter" && !isImeKey(e)) go(); });
+}
+
+function positionPills(p, detailed = false) {
+  const pill = (lane, kind, label) => `<span class="lane-pill ${kind}" title="${label} 포지션">${laneIcon(lane)}${detailed ? label + " " : ""}${LANE_KO[lane]}</span>`;
+  return [
+    p.main_pos ? pill(p.main_pos, "main", "주") : "",
+    ...(p.sub_positions || []).map((lane) => pill(lane, "sub", "부")),
+    ...(p.avoid_positions || []).map((lane) => pill(lane, "avoid", "비선호")),
+  ].join("");
+}
+
+function preferredLaneNames(p) {
+  return [p.main_pos, ...(p.sub_positions || [])].filter(Boolean).map((lane) => LANE_KO[lane]).join("/");
 }
 
 function renderPlayers() {
-  const q = search.trim().toLowerCase();
-  let list = PLAYERS.filter((p) => !q || (p.nickname || "").toLowerCase().includes(q) || [p, ...p.alts].some((a) => riotId(a).toLowerCase().includes(q)));
-  if (laneFilter) list = list.filter((p) => p.main_pos === laneFilter || p.sub_pos === laneFilter).sort((a, b) => b.lanes[laneFilter].rating - a.lanes[laneFilter].rating);
   view.innerHTML = `
     <div class="panel-head"><h2>선수 <span class="muted" style="font-weight:600">${PLAYERS.length}</span></h2>${isAdminUI() ? `<button id="addMember">선수 추가</button>` : ""}</div>
     <div class="toolbar">
       <input id="search" placeholder="이름·계정명 검색" value="${esc(search)}" style="flex:1;min-width:160px;max-width:280px">
       <div class="seg">${["", ...LANES].map((l) => `<button data-lane="${l}" class="${laneFilter === l ? "on" : ""}">${l ? laneIcon(l) + LANE_KO[l] : "전체"}</button>`).join("")}</div>
     </div>
-    <div class="cards">${list.map((p) => {
+    <div class="cards"></div>`;
+  const cards = $(".cards", view);
+  renderPlayerCards(cards);
+  if ($("#addMember")) $("#addMember").onclick = addMemberDialog;
+  $("#search", view).addEventListener("input", (e) => {
+    search = e.target.value;
+    renderPlayerCards(cards);
+  });
+  $$(".seg button", view).forEach((b) => b.addEventListener("click", () => { laneFilter = b.dataset.lane; renderPlayers(); }));
+}
+
+function renderPlayerCards(cards) {
+  const q = search.trim().toLowerCase();
+  let list = PLAYERS.filter((p) => !q || (p.nickname || "").toLowerCase().includes(q) || [p, ...p.alts].some((a) => riotId(a).toLowerCase().includes(q)));
+  if (laneFilter) list = list.filter((p) => p.main_pos === laneFilter || p.sub_positions.includes(laneFilter)).sort((a, b) => b.lanes[laneFilter].rating - a.lanes[laneFilter].rating);
+  cards.innerHTML = list.map((p) => {
       const l = laneFilter || p.best_lane, lr = p.lanes[l], perf = avgPerf(p);
       return `<a class="card" href="#/p/${encodeURIComponent(p.puuid)}">
         <div class="card-top">${avatar(p, 52, true)}
           <div style="min-width:0;flex:1">
             <div class="card-name">${pname(p)} <span class="tagline">${p.nickname ? esc(riotId(p)) : "#" + esc(p.tag_line)}</span>${p.alts.length ? `<span class="alt-tag" title="${esc(p.alts.map(riotId).join(", "))}">부캐 ${p.alts.length}</span>` : ""}</div>
             <div class="card-sub">${memberTier(p)}</div>
-            <div style="display:flex;gap:4px;margin-top:6px">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}${LANE_KO[p.sub_pos]}</span>` : ""}</div>
+            <div class="position-pills">${positionPills(p)}</div>
           </div></div>
         <div class="card-mid">
           <div><div class="big">${lr.rating}</div><div class="lbl">${LANE_KO[l]} 점수</div></div>
@@ -442,11 +468,7 @@ function renderPlayers() {
           <div>퍼포 <b style="color:var(--text)">${perf ?? "-"}</b></div>
           <div class="champ-row">${p.champs.slice(0, 3).map((c) => champImg(c.champion_id, "sm")).join("")}</div>
         </div></a>`;
-    }).join("") || `<p class="hint">아직 기록이 없어. 업로더를 돌려서 내전을 올려줘.</p>`}</div>`;
-  if ($("#addMember")) $("#addMember").onclick = addMemberDialog;
-  const s = $("#search");
-  s.addEventListener("input", () => { search = s.value; const pos = s.selectionStart; renderPlayers(); const n = $("#search"); n.focus(); n.setSelectionRange(pos, pos); });
-  $$(".seg button").forEach((b) => b.addEventListener("click", () => { laneFilter = b.dataset.lane; renderPlayers(); }));
+    }).join("") || `<p class="hint">${q ? "검색 결과가 없어." : laneFilter ? "이 라인을 주·부 포지션으로 설정한 선수가 없어." : "아직 기록이 없어. 업로더를 돌려서 내전을 올려줘."}</p>`;
 }
 
 // ---- player page (lol.ps summoner page style) ----
@@ -502,7 +524,8 @@ function champCard(rows) {
 function laneCard(p) {
   return `<div class="panel side-card"><h3>라인</h3>
     ${LANES.map((l) => { const x = p.lanes[l];
-      return `<div class="lane-line">${laneIcon(l)}<span class="ll-nm">${LANE_KO[l]}${l === p.main_pos ? ' <span class="lane-pill main" style="padding:0 6px">주</span>' : l === p.sub_pos ? ' <span class="lane-pill" style="padding:0 6px">부</span>' : ""}</span>
+      const kind = Engine.lanePreference(p, l), role = { main: "주", sub: "부", avoid: "비선호" }[kind];
+      return `<div class="lane-line">${laneIcon(l)}<span class="ll-nm">${LANE_KO[l]}${role ? ` <span class="lane-pill ${kind}" style="padding:0 6px">${role}</span>` : ""}</span>
         <span class="ll-bar ${x.games ? "" : "none"}"><i style="width:${x.games ? (x.wins / x.games) * 100 : 0}%"></i></span>
         <span class="ll-txt">${x.games ? `${x.wins}승 ${x.games - x.wins}패` : "-"}</span><b class="ll-r">${x.rating}</b></div>`; }).join("")}</div>`;
 }
@@ -591,27 +614,42 @@ function linkAltDialog(p) {
 }
 
 function positionsDialog(p) {
-  const pick = { main: p.raw_main || "", sub: p.raw_sub || "" };
-  const row = (kind) => `<div class="pos-pick" data-kind="${kind}">
-    <button data-v="" class="${pick[kind] ? "" : "on"}">자동</button>
-    ${LANES.map((l) => `<button data-v="${l}" class="${pick[kind] === l ? "on" : ""}" aria-label="${LANE_KO[l]}">${laneIcon(l)}<span>${LANE_KO[l]}</span></button>`).join("")}</div>`;
+  const picks = {
+    main: new Set(p.main_pos ? [p.main_pos] : []),
+    sub: new Set(p.sub_positions),
+    avoid: new Set(p.avoid_positions),
+  };
+  const row = (kind, title) => `<div class="fld">${title}<div class="pos-pick" data-kind="${kind}" role="group" aria-label="${title}">
+    ${kind === "main" ? '<button data-v="">미설정</button>' : ""}
+    ${LANES.map((l) => `<button data-v="${l}" aria-label="${LANE_KO[l]}">${laneIcon(l)}<span>${LANE_KO[l]}</span></button>`).join("")}</div></div>`;
   const box = openDialog(`<h3 class="dlg-title">${pname(p)} 포지션</h3>
-    <div class="fld" style="margin-top:12px">주 포지션${row("main")}</div>
-    <div class="fld">부 포지션${row("sub")}</div>
-    <p class="hint" style="font-size:12px;margin:0">자동은 내전 기록에서 많이 간 라인으로 정해져.</p>
+    <div style="margin-top:12px">${row("main", "주 포지션")}${row("sub", "부 포지션")}${row("avoid", "비선호 포지션")}</div>
+    <p class="hint" style="font-size:12px;margin:0">부 포지션과 비선호 포지션은 여러 개 고를 수 있어. 팀 추천은 가능한 한 비선호 포지션을 피해.</p>
     <p id="perr" class="err"></p>
     <div class="dlg-actions"><button id="pclose" class="ghost">닫기</button><button id="pgo" class="primary">저장</button></div>`);
-  $$(".pos-pick", box).forEach((g) => $$("button", g).forEach((b) => b.addEventListener("click", () => {
-    pick[g.dataset.kind] = b.dataset.v;
-    $$("button", g).forEach((x) => x.classList.toggle("on", x === b));
-  })));
+  const buttons = $$(".pos-pick button", box);
+  const paint = () => buttons.forEach((b) => {
+    const selected = picks[b.parentElement.dataset.kind];
+    const on = b.dataset.v ? selected.has(b.dataset.v) : !selected.size;
+    b.classList.toggle("on", on);
+    b.setAttribute("aria-pressed", on);
+  });
+  buttons.forEach((b) => b.onclick = () => {
+    const kind = b.parentElement.dataset.kind, lane = b.dataset.v;
+    const wasSelected = picks[kind].has(lane);
+    if (kind === "main") picks.main.clear();
+    for (const selected of Object.values(picks)) selected.delete(lane);
+    if (lane && !wasSelected) picks[kind].add(lane);
+    paint();
+  });
+  paint();
   $("#pclose", box).onclick = closeDialog;
   $("#pgo", box).onclick = async () => {
-    if (pick.main && pick.main === pick.sub) { $("#perr", box).textContent = "주 포지션과 부 포지션이 같아"; return; }
     const b = $("#pgo", box); b.disabled = true; b.textContent = "저장 중…";
     try {
-      await api(`/api/players/${encodeURIComponent(p.puuid)}/positions`, { method: "POST", body: JSON.stringify({ main_pos: pick.main, sub_pos: pick.sub }) });
-      closeDialog(); toast("포지션을 바꿨어"); await refresh(true); renderPlayer(p.puuid);
+      const prefs = { main_pos: [...picks.main][0] || null, sub_positions: [...picks.sub], avoid_positions: [...picks.avoid] };
+      await api(`/api/players/${encodeURIComponent(p.puuid)}/positions`, { method: "POST", body: JSON.stringify(prefs) });
+      await refresh(true); closeDialog(); toast("포지션을 바꿨어"); renderPlayer(p.puuid);
     } catch (e) { $("#perr", box).textContent = e.message; b.disabled = false; b.textContent = "저장"; }
   };
 }
@@ -631,7 +669,7 @@ async function renderPlayer(puuid) {
     <div class="profile">${avatar(p, 96, true)}
       <div style="flex:1;min-width:220px">
         <div style="display:flex;align-items:baseline;gap:10px;flex-wrap:wrap"><span class="profile-name">${pname(p)}</span>${p.nickname ? `<span class="nick-tag">별명</span>` : `<span class="tagline" style="font-size:16px">#${esc(p.tag_line)}</span>`}</div>
-        <div class="profile-meta">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}주 ${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}부 ${LANE_KO[p.sub_pos]}</span>` : ""}<button class="ghost sm" id="editPos">포지션 수정</button></div>
+        <div class="profile-meta">${positionPills(p, true) || '<span>포지션 미설정</span>'}<button class="ghost sm" id="editPos">포지션 수정</button></div>
         <div class="alt-row acct-row">${acctChip(p, "main")}${p.alts.map((a) => acctChip(a, "alt")).join("")}
           ${p.alts.length ? `<button class="ghost sm" id="copyAll" title="본캐·부캐 계정명을 한 줄씩 복사">전체 복사</button>` : ""}<button class="ghost sm" id="linkAlt">부캐 연결</button></div>
       </div>
@@ -699,7 +737,11 @@ function matchupHtml(o, opts) {
   const rows = LANES.map((l) => {
     const bm = o.blue.members.find((m) => m.lane === l), rm = o.red.members.find((m) => m.lane === l);
     const bp = playerOf(bm.puuid), rp = playerOf(rm.puuid);
-    const off = (pl, ln) => ln !== pl.main_pos && ln !== pl.sub_pos ? `<span class="off">비주력</span>` : "";
+    const off = (pl, ln) => {
+      const kind = Engine.lanePreference(pl, ln);
+      if (kind === "avoid") return '<span class="off avoid">비선호</span>';
+      return kind === "other" ? '<span class="off">비주력</span>' : "";
+    };
     return `<div class="side l"><div style="min-width:0"><div class="nm">${off(bp, l)} ${pname(bp)}</div>
         <div style="display:flex;justify-content:flex-end;align-items:center;gap:6px;font-size:12px;color:var(--text-2)">${bm.rating}<div class="mbar" style="width:${wpct(bm.rating) * 0.9}px;background:${COL.blue}"></div></div></div>${avatar(bp, 34)}</div>
       <div class="mid">${laneIcon(l)}</div>
@@ -722,7 +764,7 @@ function renderTeams(preset) {
     $("#picks").innerHTML = PLAYERS.map((p) => {
       const on = picked.has(p.puuid);
       return `<span class="chip ${on ? "sel" : ""}" data-puuid="${p.puuid}">${avatar(p, 28)}<span class="grade ${p.grade}" style="width:20px;height:20px;font-size:11px;border-radius:6px;border:0">${p.grade}</span>${pname(p)}
-        ${on ? `<select data-lock="${p.puuid}"><option value="">라인 자유</option>${LANES.map((l) => `<option value="${l}" ${picked.get(p.puuid) === l ? "selected" : ""}>${LANE_KO[l]} 고정</option>`).join("")}</select>` : `<span class="muted" style="font-size:12px">${p.main_pos ? LANE_KO[p.main_pos] : ""}${p.sub_pos ? "/" + LANE_KO[p.sub_pos] : ""}</span>`}</span>`;
+        ${on ? `<select data-lock="${p.puuid}"><option value="">라인 자유</option>${LANES.map((l) => `<option value="${l}" ${picked.get(p.puuid) === l ? "selected" : ""}>${LANE_KO[l]} 고정</option>`).join("")}</select>` : `<span class="muted" style="font-size:12px">${preferredLaneNames(p)}</span>`}</span>`;
     }).join("");
     $("#pickCount").textContent = `${picked.size} / 10명`;
     $("#buildBtn").disabled = picked.size !== 10;
@@ -793,7 +835,7 @@ function draftResultHtml(d) {
       : `<p class="muted" style="font-size:13px;margin-top:12px">등록되지 않은 선수가 있어 포지션 추천을 할 수 없어</p>`}
     <div class="dr-lanes"></div>`;
 }
-// best lane per team (main 0 / sub 3 / other 12 penalty first, then higher average) + blue win chance
+// Best lane fit per team, then higher average on ties.
 function draftLanesHtml(d) {
   const t = draftTeams(d);
   const o = Engine.evalSplit(BY_ID, t.b.map((m) => m.puuid), t.r.map((m) => m.puuid));
@@ -829,7 +871,7 @@ function draftDialog(pool) {
   };
   const head = (title, sub) => `<div class="panel-head" style="margin-bottom:10px"><span class="dlg-title">드래프트 · ${title}</span><span class="muted" style="font-size:12px">${sub}</span></div>`;
   const chip = (pu, extra = "") => { const p = playerOf(pu); return `<span class="chip ${extra}" data-pu="${esc(pu)}">${avatar(p, 28)}<span class="grade ${p.grade}" style="width:20px;height:20px;font-size:11px;border-radius:6px;border:0">${p.grade}</span>${pname(p)}
-      <span class="muted" style="font-size:12px">${p.main_pos ? LANE_KO[p.main_pos] : ""}${p.sub_pos ? "/" + LANE_KO[p.sub_pos] : ""}</span></span>`; };
+      <span class="muted" style="font-size:12px">${preferredLaneNames(p)}</span></span>`; };
 
   const draw = () => {
     if (s.step === "cap") {
@@ -1080,7 +1122,7 @@ function renderSettings() {
     catch { store.set("adminToken", ""); m.className = "err"; m.textContent = "토큰이 맞지 않아"; }
   };
   $("#saveToken").onclick = login;
-  $("#adminToken").addEventListener("keydown", (e) => { if (e.key === "Enter") login(); });
+  $("#adminToken").addEventListener("keydown", (e) => { if (e.key === "Enter" && !isImeKey(e)) login(); });
 }
 
 // ================= toast & dialog =================
@@ -1099,7 +1141,7 @@ function openDialog(html) {
   return box;
 }
 function closeDialog() { $("#dialog").hidden = true; }
-document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("#dialog").hidden) closeDialog(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !isImeKey(e) && !$("#dialog").hidden) closeDialog(); });
 
 // ================= schedule =================
 const KST_FMT = new Intl.DateTimeFormat("ko-KR", { timeZone: "Asia/Seoul", month: "long", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" });
@@ -1122,7 +1164,7 @@ function rosterRow(pu, num, { cancel = null, flash = false } = {}) {
       ${p.alts?.length
         ? `<button class="copy-id has-alts" data-acct-menu="${esc(pu)}" aria-haspopup="menu" title="본캐·부캐 중 골라서 복사" aria-label="${pname(p)} 계정 골라 복사">${COPY_IC}<span class="n">${1 + p.alts.length}</span></button>`
         : `<button class="copy-id" data-copy="${esc(id)}" title="${esc(id)} 복사 — 롤 클라이언트 초대창에 붙여넣기" aria-label="${esc(id)} 복사">${COPY_IC}</button>`}<div class="tier">${tier}</div></div>
-    <div class="pills">${p.main_pos ? `<span class="lane-pill main">${laneIcon(p.main_pos)}${LANE_KO[p.main_pos]}</span>` : ""}${p.sub_pos ? `<span class="lane-pill">${laneIcon(p.sub_pos)}${LANE_KO[p.sub_pos]}</span>` : ""}</div>
+    <div class="pills">${positionPills(p)}</div>
     ${cancel ? `<button class="ghost sm" data-cancel="${esc(pu)}" data-event="${cancel}" aria-label="${pname(p)} 신청 취소">취소</button>` : ""}
   </div>`;
 }
@@ -1326,7 +1368,7 @@ function renderEventTeams(el, ev, admin, pick = 0) {
   const o = opts[pick];
   el.innerHTML = `<div class="ev-sec"><h4>자동 팀 구성</h4>
       <div class="seg">${opts.map((_, i) => `<button data-opt="${i}" class="${i === pick ? "on" : ""}">${i + 1}안</button>`).join("")}</div></div>
-    <p class="muted" style="font-size:12px;margin:0 0 10px">승률이 50%에 가깝고 주·부포지션을 덜 깨는 순서야 · 포지션 벌점 ${o.blue.penalty + o.red.penalty}</p>
+    <p class="muted" style="font-size:12px;margin:0 0 10px">비선호 배정을 먼저 줄이고 승률과 주·부 포지션을 맞춰 · 포지션 벌점 ${o.blue.penalty + o.red.penalty}</p>
     <div class="ev-team-box">${matchupHtml(o, opts)}</div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px;flex-wrap:wrap">${teamLink}
       ${admin ? `<button class="primary sm" data-lock>${pick + 1}안으로 팀 확정</button>` : ""}</div>`;

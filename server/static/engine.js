@@ -106,6 +106,19 @@ const Engine = (() => {
   // returns { out: {puuid: player}, rows }
   // alt (부캐) → main (본캐): every alt row is credited to the main; acct keeps the account actually used
   const mainMap = (data) => Object.fromEntries((data.links || []).map((l) => [l.alt_puuid, l.main_puuid]));
+  function positionPreferences(p) {
+    const main = LANES.includes(p.main_pos) ? p.main_pos : null;
+    const sub = (p.sub_positions ?? [p.sub_pos]).filter((lane) => LANES.includes(lane) && lane !== main);
+    const avoid = (p.avoid_positions ?? []).filter((lane) => LANES.includes(lane) && lane !== main && !sub.includes(lane));
+    return { main_pos: main, sub_positions: sub, avoid_positions: avoid };
+  }
+
+  function lanePreference(p, lane) {
+    if (lane === p.main_pos) return "main";
+    if (p.sub_positions?.includes(lane)) return "sub";
+    if (p.avoid_positions?.includes(lane)) return "avoid";
+    return p.main_pos || p.sub_positions?.length ? "other" : "unset";
+  }
 
   function compute(data) {
     const mainOf = mainMap(data);
@@ -130,21 +143,12 @@ const Engine = (() => {
     perfScores(rows);
     const radars = radarByLane(rows);
 
-    const laneFreq = {};
-    for (const r of rows) { const f = (laneFreq[r.puuid] ||= {}); f[r.lane] = (f[r.lane] || 0) + 1; }
-    const common = (pu) => Object.entries(laneFreq[pu] || {}).sort((a, b) => b[1] - a[1]).map(([l]) => l); // stable: first-seen order on ties
-    const positions = (pu) => {
-      const p = players[pu] || {};
-      let main = p.main_pos, sub = p.sub_pos;
-      const c = common(pu);
-      if (!main && c.length) main = c[0];
-      if (!sub) sub = c.find((l) => l !== main) || null;
-      return [main || null, sub];
-    };
+    const preferences = Object.fromEntries(Object.entries(players).map(([pu, p]) => [pu, positionPreferences(p)]));
     const initial = (pu, lane) => {
       const base = soloPoints(solos[pu]) || DEFAULT_BASE;
-      const [main, sub] = positions(pu);
-      return base + OFFSET[lane === main ? "main" : lane === sub ? "sub" : "other"];
+      const p = preferences[pu];
+      if (!p?.main_pos && !p?.sub_positions.length) return base;
+      return base + OFFSET[lane === p.main_pos ? "main" : p.sub_positions.includes(lane) ? "sub" : "other"];
     };
     const rating = {}, count = {}, wins = {}, perf = {}, history = {};
     const cur = (pu, lane) => { const r = (rating[pu] ||= {}); if (r[lane] == null) r[lane] = initial(pu, lane); return r[lane]; };
@@ -174,21 +178,21 @@ const Engine = (() => {
     for (const r of rows) { const c = ((champs[r.puuid] ||= {})[r.champion_id] ||= { champion_id: r.champion_id, games: 0, wins: 0 }); c.games++; c.wins += r.win; }
     const out = {};
     for (const [pu, p] of Object.entries(players)) {
-      const [main, sub] = positions(pu);
+      const prefs = preferences[pu];
       const lanes = {};
       for (const lane of LANES) {
         const n = (count[pu] || {})[lane] || 0, ps = (perf[pu] || {})[lane] || [];
         lanes[lane] = { rating: Math.round(cur(pu, lane)), initial: initial(pu, lane), games: n, wins: (wins[pu] || {})[lane] || 0, perf: ps.length ? round1(avg(ps)) : null };
       }
       const played = LANES.filter((l) => lanes[l].games > 0);
-      const cands = played.length ? played : [main || "MIDDLE"];
+      const cands = played.length ? played : [prefs.main_pos || prefs.sub_positions[0] || "MIDDLE"];
       const best = cands.reduce((a, b) => (lanes[b].rating > lanes[a].rating ? b : a));
       const total = Object.values(count[pu] || {}).reduce((a, b) => a + b, 0);
       const cl = Object.values(champs[pu] || {}).sort((a, b) => b.games - a.games);
       const top3 = cl.slice(0, 3).reduce((s, c) => s + c.games, 0);
       out[pu] = {
         puuid: pu, game_name: p.game_name, tag_line: p.tag_line, nickname: p.nickname, hidden: p.hidden,
-        main_pos: main, sub_pos: sub, main_pos_set: !!p.main_pos, raw_main: p.main_pos || null, raw_sub: p.sub_pos || null,
+        ...prefs,
         solo: solos[pu] || null, solo_points: soloPoints(solos[pu]),
         lanes, games: total, wins: Object.values(wins[pu] || {}).reduce((a, b) => a + b, 0),
         best_lane: best, best_rating: lanes[best].rating, delta: lanes[best].rating - lanes[best].initial,
@@ -205,8 +209,10 @@ const Engine = (() => {
   }
 
   // ---------- team builder ----------
-  const PENALTY = { main: 0, sub: 3, other: 12 };
-  const LOCK_BREAK = 1000;
+  // One avoided lane outweighs ordinary preference penalties and any 0–50 win-probability cost.
+  // A manual lock takes priority over all ten lane preferences combined.
+  const PENALTY = { main: 0, sub: 3, other: 12, unset: 0, avoid: 200 };
+  const LOCK_BREAK = 3000;
   function permutations(arr) {
     if (arr.length <= 1) return [arr];
     return arr.flatMap((x, i) => permutations([...arr.slice(0, i), ...arr.slice(i + 1)]).map((r) => [x, ...r]));
@@ -218,7 +224,7 @@ const Engine = (() => {
       group.forEach((pu, i) => {
         const pl = players[pu], lane = perm[i];
         total += pl.lanes[lane].rating;
-        pen += PENALTY[lane === pl.main_pos ? "main" : lane === pl.sub_pos ? "sub" : "other"];
+        pen += PENALTY[lanePreference(pl, lane)];
         if (locks[pu] && locks[pu] !== lane) pen += LOCK_BREAK;
       });
       return [total / 5, pen, perm];
@@ -276,5 +282,5 @@ const Engine = (() => {
     return { win_prob_blue: Math.round(winProb(b.rawAvg, r.rawAvg) * 1000) / 1000, blue: b, red: r };
   }
 
-  return { RADAR_MIN, compute, buildTeams, evalSplit, mainMap, LANES };
+  return { RADAR_MIN, compute, buildTeams, evalSplit, lanePreference, mainMap, LANES };
 })();
