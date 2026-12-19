@@ -1233,7 +1233,7 @@ function eventCard(e, me, admin) {
     <div class="ev-sec"><h4>참가자 ${e.confirmed.length}/${e.capacity}${e.confirmed.length ? ` <button class="ghost sm copy-all" data-copy="${esc(e.confirmed.map((x) => riotId(acctOf(x.puuid))).join("\n"))}" data-copy-label="참가자 아이디 ${e.confirmed.length}개">${COPY_IC}아이디 전체 복사</button>` : ""}</h4>
       <span class="pos-sum" title="참가 확정자의 주 포지션 수">주 포지션 ${counts.map(([l, n]) => `<span class="${n ? "" : "zero"}">${laneIcon(l)}${n}</span>`).join("")}</span></div>
     <div class="roster">${confirmedRows}</div>
-    ${e.confirmed.length === e.capacity && (!closed || e.teams) ? `<div class="ev-teams" data-teams="${e.id}"></div>` : ""}
+    ${e.confirmed.length === e.capacity ? `<div class="ev-teams" data-teams="${e.id}"></div>` : ""}
     ${closed && !e.waitlist.length ? "" : `<div class="ev-sec"><h4>대기 명단 ${e.waitlist.length}</h4></div>
     <div class="roster">${e.waitlist.length ? e.waitlist.map((x, i) => rosterRow(x.puuid, `<span class="wait-chip">대기 ${i + 1}</span>`, { cancel: cancelFor(x.puuid) })).join("") : `<p class="muted" style="margin:6px 0 0">아직 대기자가 없어.</p>`}</div>`}
     ${actions ? `<div class="ev-actions">${actions}</div>` : ""}
@@ -1348,8 +1348,23 @@ async function renderSchedule() {
 }
 
 // 10 confirmed → auto team options; admin can lock one so it stops moving when ratings change
+// Once a 내전 has started, its auto teams use ratings from games before it, so the options
+// people are playing from don't reshuffle as that night's results come in.
+let snapCache = {};
+function ratingsAt(iso) {
+  const hit = snapCache[iso];
+  if (hit && hit.raw === RAW) return hit.by;
+  const t = Date.parse(iso);
+  const { out } = Engine.compute({ ...RAW, games: RAW.games.filter((g) => Date.parse(g.created_at) < t) });
+  const by = { ...out };
+  for (const [alt, main] of Object.entries(Engine.mainMap(RAW))) if (out[main]) by[alt] = out[main];
+  snapCache[iso] = { raw: RAW, by };
+  return by;
+}
+
 function renderEventTeams(el, ev, admin, pick = 0) {
   const ids = ev.confirmed.map((x) => x.puuid);
+  const started = ev.status !== "scheduled";
   const teamLink = `<a class="linkish" href="#/teams/${encodeURIComponent(ids.join(","))}">팀 짜기 탭에서 라인 고정해 보기</a>`;
   if (ev.teams) {
     el.innerHTML = `<div class="ev-sec"><h4>확정 팀</h4><span class="muted" style="font-size:12px">관리자가 확정했어 · 참가자가 바뀌면 풀려</span></div>
@@ -1363,12 +1378,12 @@ function renderEventTeams(el, ev, admin, pick = 0) {
     return;
   }
   let opts;
-  try { opts = Engine.buildTeams(BY_ID, ids, {}); }
+  try { opts = Engine.buildTeams(started ? ratingsAt(ev.starts_at) : BY_ID, ids, {}); }
   catch (e) { el.innerHTML = `<p class="err">${esc(e.message)}</p>`; return; }
   const o = opts[pick];
   el.innerHTML = `<div class="ev-sec"><h4>자동 팀 구성</h4>
       <div class="seg">${opts.map((_, i) => `<button data-opt="${i}" class="${i === pick ? "on" : ""}">${i + 1}안</button>`).join("")}</div></div>
-    <p class="muted" style="font-size:12px;margin:0 0 10px">비선호 배정을 먼저 줄이고 승률과 주·부 포지션을 맞춰 · 포지션 벌점 ${o.blue.penalty + o.red.penalty}</p>
+    <p class="muted" style="font-size:12px;margin:0 0 10px">${started ? "시작 시점 점수 기준 · " : ""}비선호 배정을 먼저 줄이고 승률과 주·부 포지션을 맞춰 · 포지션 벌점 ${o.blue.penalty + o.red.penalty}</p>
     <div class="ev-team-box">${matchupHtml(o, opts)}</div>
     <div style="display:flex;justify-content:space-between;align-items:center;margin-top:8px;gap:8px;flex-wrap:wrap">${teamLink}
       ${admin ? `<button class="primary sm" data-lock>${pick + 1}안으로 팀 확정</button>` : ""}</div>`;
