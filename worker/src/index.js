@@ -53,19 +53,24 @@ const partStmts = (db, gid, rows) => [
     .bind(gid, ...PART_COLS.map((c) => r[c] ?? null))),
 ];
 
-const KNOWN_MIN = 7;           // ≥7 already-known players → it's our 내전
 const RAW_MAX = 1_500_000;     // base64 gzip; a full game+timeline is ~80KB
-// Our 내전 if most players are known, or a (non-canceled) 내전 was scheduled around that time.
-async function looksLikeOurs(db, game, rows) {
+// Only games where all 10 are registered members are stored (2026-12-19 decision).
+// Registered = a real account not marked pending_only, or a manual: placeholder with the same Riot ID
+// (pre-registered new member; mergeManual adopts it right after). The old "≥7 known or a 내전 was
+// scheduled" rule let a member's custom game with another group in, and its strangers then counted
+// as known for the next game.
+async function unregistered(db, rows) {
   const ids = rows.map((r) => r.puuid);
-  const known = (await db.prepare(`SELECT COUNT(*) AS n FROM players WHERE pending_only = 0 AND puuid IN (${ids.map(() => "?").join(",")})`)
-    .bind(...ids).first()).n;
-  if (known >= KNOWN_MIN) return true;
-  const t = Date.parse(game.gameCreationDate);
-  if (isNaN(t)) return false;
-  const ev = await db.prepare("SELECT 1 FROM events WHERE canceled_at IS NULL AND starts_at BETWEEN ? AND ? LIMIT 1")
-    .bind(isoOf(t - 4 * 3600e3), isoOf(t + 3600e3)).first();
-  return !!ev;
+  const reg = new Set((await db.prepare(`SELECT puuid FROM players WHERE pending_only = 0 AND puuid IN (${ids.map(() => "?").join(",")})`)
+    .bind(...ids).all()).results.map((r) => r.puuid));
+  const out = [];
+  for (const r of rows) {
+    if (reg.has(r.puuid)) continue;
+    const m = await db.prepare("SELECT 1 FROM players WHERE puuid LIKE 'manual:%' AND lower(game_name) = lower(?) AND lower(tag_line) = lower(?) LIMIT 1")
+      .bind(r.game_name, r.tag_line).first();
+    if (!m) out.push(`${r.game_name}#${r.tag_line}`);
+  }
+  return out;
 }
 async function storeRaw(db, gid, gz) {
   if (typeof gz !== "string" || !gz || gz.length > RAW_MAX) return;
@@ -97,7 +102,9 @@ async function upload(req, env) {
     }
     const c = compact(b.game, b.timeline);
     const { meta, rows } = parse(c.game, c.timeline);
-    const pending = !(await looksLikeOurs(db, b.game, rows));
+    const missing = await unregistered(db, rows);
+    if (missing.length) return { status: "rejected", reason: `등록 안 된 선수 ${missing.length}명: ${missing.join(", ")}` };
+    const pending = false;
     await upsertPlayers(db, rows, pending);
     await db.batch([
       db.prepare(`INSERT INTO games (game_id, created_at, duration, winner, has_timeline, uploaded_at, uploader, lane_confident, compact, summary, pending)
